@@ -6,6 +6,7 @@ const pool = require('../db');
 const authenticateToken = require('../middleware/authMiddleware');
 const authorizeRole = require('../middleware/authorizeRole');
 const fs = require('fs/promises');
+const { put, del } = require('@vercel/blob');
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
@@ -480,7 +481,7 @@ router.post(
     });
   },
   async (req, res) => {
-    let savedPath;
+    let uploadedBlobUrl;
 
     try {
       if (!req.file) {
@@ -543,24 +544,15 @@ router.post(
         { quality: 82 }
       );
 
-      const uploadDirectory = path.join(
-        __dirname,
-        '..',
-        'uploads',
-        'profiles'
-      );
+      const filename = `profiles/${crypto.randomUUID()}.jpg`;
 
-      await fs.mkdir(uploadDirectory, {
-        recursive: true,
+      const blob = await put(filename, imageBuffer, {
+        access: 'public',
+        contentType: 'image/jpeg',
+        addRandomSuffix: false,
       });
 
-      const filename = `${crypto.randomUUID()}.jpg`;
-
-      savedPath = path.join(uploadDirectory, filename);
-
-      await fs.writeFile(savedPath, imageBuffer, {
-        flag: 'wx',
-      });
+      uploadedBlobUrl = blob.url;
 
       const client = await pool.connect();
       let oldImage = null;
@@ -576,8 +568,8 @@ router.post(
 
         if (previousResult.rows.length === 0) {
           await client.query('ROLLBACK');
-          await fs.unlink(savedPath).catch(() => {});
-          savedPath = null;
+          await del(uploadedBlobUrl).catch(() => {});
+          uploadedBlobUrl = null;
 
           return res.status(404).json({
             status: 'error',
@@ -592,13 +584,13 @@ router.post(
            SET profile_image = $1
            WHERE id = $2
            RETURNING id, name, email, phone_number, role, created_at, profile_image`,
-          [`/uploads/profiles/${filename}`, req.user.id]
+          [uploadedBlobUrl, req.user.id]
         );
 
         await client.query('COMMIT');
 
         profile = result.rows[0];
-        savedPath = null;
+        uploadedBlobUrl = null;
       } catch (error) {
         await client.query('ROLLBACK').catch(() => {});
         throw error;
@@ -606,7 +598,7 @@ router.post(
         client.release();
       }
 
-      // Hapus foto sebelumnya hanya jika nama file berasal dari aplikasi.
+      // Hapus foto lama dari penyimpanan lokal jika masih digunakan.
       const oldImagePrefix = '/uploads/profiles/';
 
       if (
@@ -628,14 +620,29 @@ router.post(
         }
       }
 
+      // Hapus foto lama dari Vercel Blob jika berasal dari penyimpanan Blob.
+      if (typeof oldImage === 'string' && oldImage.startsWith('https://')) {
+        try {
+          const oldUrl = new URL(oldImage);
+
+          if (
+            oldUrl.hostname.endsWith('.public.blob.vercel-storage.com')
+          ) {
+            await del(oldImage);
+          }
+        } catch (error) {
+          console.warn('Gagal menghapus foto Blob lama:', error.message);
+        }
+      }
+
       return res.status(200).json({
         status: 'success',
         message: 'Foto profil berhasil diperbarui.',
         data: profile,
       });
     } catch (error) {
-      if (savedPath) {
-        await fs.unlink(savedPath).catch(() => {});
+      if (uploadedBlobUrl) {
+        await del(uploadedBlobUrl).catch(() => {});
       }
 
       console.error('Upload profile photo error:', error.message);
