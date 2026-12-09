@@ -31,7 +31,9 @@ yarn-error.*
 *.pem
 
 # local env files
-.env*.local
+.env
+.env.*
+!.env.example
 
 # typescript
 *.tsbuildinfo
@@ -41,3 +43,13 @@ example
 # generated native folders
 /ios
 /android
+
+# Uploaded profile images
+/backend/uploads/
+
+# Render deployment - backend local files
+/backend/node_modules/
+/backend/backup/
+/backend/backups/
+/backend/*.log
+/.gitignore.backup-before-render
