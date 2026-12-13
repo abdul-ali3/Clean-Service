@@ -7,7 +7,7 @@ function calculateHousePricing(bedroomCount) {
 
   if (bedroomCount > 10) {
     throw new Error(
-      'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.'
+      'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
     );
   }
 

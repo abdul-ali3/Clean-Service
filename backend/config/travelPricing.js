@@ -1,6 +1,9 @@
 
 const BOOKING_CONFIG = require('./bookingConfig');
 
+// 1e-9 km (one micrometre) only absorbs Haversine floating point noise at 15 km.
+const DISTANCE_BOUNDARY_TOLERANCE_KM = 1e-9;
+
 function calculateTravelFee(distanceKm) {
   if (
     typeof distanceKm !== 'number' ||
@@ -15,16 +18,23 @@ function calculateTravelFee(distanceKm) {
       BOOKING_CONFIG.TRAVEL_FEE_RULES.length - 1
     ]?.maxDistance;
 
-  if (Number.isFinite(maximumDistance) && distanceKm > maximumDistance) {
+  const normalizedDistanceKm =
+    Number.isFinite(maximumDistance) &&
+    distanceKm > maximumDistance &&
+    distanceKm <= maximumDistance + DISTANCE_BOUNDARY_TOLERANCE_KM
+      ? maximumDistance
+      : distanceKm;
+
+  if (Number.isFinite(maximumDistance) && normalizedDistanceKm > maximumDistance) {
     const error = new Error(
-      'Maaf, lokasi Anda berada di luar jangkauan layanan CleanService. Jarak maksimal layanan adalah 15 km.'
+      'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
     );
     error.code = 'OUT_OF_SERVICE_RANGE';
     throw error;
   }
 
   const travelRule = BOOKING_CONFIG.TRAVEL_FEE_RULES.find(
-    (rule) => distanceKm <= rule.maxDistance
+    (rule) => normalizedDistanceKm <= rule.maxDistance
   );
 
   if (!travelRule) {
@@ -32,7 +42,7 @@ function calculateTravelFee(distanceKm) {
   }
 
   return {
-    distanceKm,
+    distanceKm: normalizedDistanceKm,
     travelFee: travelRule.fee,
     requiresStaffConfirmation: false,
   };

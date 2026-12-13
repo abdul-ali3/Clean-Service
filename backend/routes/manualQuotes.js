@@ -38,7 +38,13 @@ router.get('/:id/manual-quote-estimate', authenticateToken, authorizeRole('staff
     const booking = result.rows[0];
     const bedroomCount = Number(booking.bedroom_count);
     if (Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID && bedroomCount > 10) {
-      return res.status(400).json({ status: 'error', message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.' });
+      return res.status(400).json({ status: 'error', message: 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.' });
+    }
+    if (
+      Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID &&
+      (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1)
+    ) {
+      return res.status(400).json({ status: 'error', message: 'Jumlah kamar tidur pada pesanan tidak valid.' });
     }
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
@@ -110,11 +116,19 @@ router.post('/:id/manual-quote', authenticateToken, authorizeRole('staff'), asyn
     const booking = current.rows[0];
     if (Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID && Number(booking.bedroom_count) > 10) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ status: 'error', message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.' });
+      return res.status(400).json({ status: 'error', message: 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.' });
+    }
+    const bedroomCount = Number(booking.bedroom_count);
+    if (
+      Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID &&
+      (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1)
+    ) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ status: 'error', message: 'Jumlah kamar tidur pada pesanan tidak valid.' });
     }
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
-      Number(booking.service_id) !== 4 || Number(booking.bedroom_count) <= 10 ||
+      Number(booking.service_id) !== 4 || bedroomCount <= 10 ||
       booking.manual_quote_status !== 'pending'
     ) {
       await client.query('ROLLBACK');
@@ -179,7 +193,7 @@ router.patch('/my-bookings/:id/manual-quote-response', authenticateToken, author
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
       booking.staff_id !== null || Number(booking.service_id) !== 4 ||
-      Number(booking.bedroom_count) <= 10 || booking.manual_quote_status !== 'offered'
+      booking.manual_quote_status !== 'offered'
     ) {
       await client.query('ROLLBACK');
       return res.status(409).json({ status: 'error', message: 'Penawaran tidak tersedia atau sudah diproses.' });
@@ -201,9 +215,18 @@ router.patch('/my-bookings/:id/manual-quote-response', authenticateToken, author
       return res.status(200).json({ status: 'success', message: 'Penawaran ditolak dan permintaan rumah ditutup.', data: rejected.rows[0] });
     }
 
-    if (Number(booking.bedroom_count) > 10) {
+    const bedroomCount = Number(booking.bedroom_count);
+    if (bedroomCount > 10) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ status: 'error', message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.' });
+      return res.status(400).json({ status: 'error', message: 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.' });
+    }
+    if (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ status: 'error', message: 'Jumlah kamar tidur pada pesanan tidak valid.' });
+    }
+    if (bedroomCount <= 10) {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ status: 'error', message: 'Penawaran manual tidak tersedia untuk jumlah kamar tidur 1 sampai 10.' });
     }
 
     const price = Number(booking.quoted_service_price);

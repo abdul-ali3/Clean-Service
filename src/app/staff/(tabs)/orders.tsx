@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import API_URL, { ApiError, apiRequest, getProfileImageUrl } from '../../../services/api';
+import { validateHouseBooking } from '../../../services/houseBookingValidation';
 import NEO from '../../../components/neo-theme';
 import PageHeader from '../../../components/page-header';
 import {
@@ -166,6 +167,15 @@ function hasValidCoordinates(booking: Booking): boolean {
     longitude >= -180 &&
     longitude <= 180
   );
+}
+
+function getStoredTravelDistance(booking: Booking): number | null {
+  if (booking.travel_distance_km == null || String(booking.travel_distance_km).trim() === '') {
+    return null;
+  }
+
+  const distance = Number(booking.travel_distance_km);
+  return Number.isFinite(distance) && distance >= 0 ? distance : null;
 }
 
 async function openCustomerMap(booking: Booking): Promise<void> {
@@ -589,14 +599,27 @@ export default function StaffOrders() {
       background: '#EEEEEE',
     };
     const isBusy = busyBookingId === bookingId;
+    const isHouseService = Number(booking.service_id) === 4;
+    const houseValidation = validateHouseBooking({
+      serviceId: booking.service_id,
+      bedroomCount: booking.bedroom_count,
+      latitude: booking.latitude,
+      longitude: booking.longitude,
+    });
+    const houseValidationMessage = houseValidation.messages.join(' ');
     const needsTravelApproval =
+      !isHouseService &&
       booking.status === 'pending' &&
       booking.requires_staff_confirmation === true &&
       booking.staff_confirmation_status === 'pending';
     const travelApproved =
-      booking.requires_staff_confirmation !== true ||
-      booking.staff_confirmation_status === 'approved';
-    const isHouseService = Number(booking.service_id) === 4;
+      isHouseService
+        ? houseValidation.canProcess
+        : booking.requires_staff_confirmation !== true ||
+          booking.staff_confirmation_status === 'approved';
+    const displayedTravelDistance = isHouseService
+      ? houseValidation.distanceKm
+      : getStoredTravelDistance(booking);
     const quoteUnresolved = booking.manual_quote_status === 'pending' || booking.manual_quote_status === 'offered';
     const paymentUnpaid = booking.payment_status === 'unpaid';
     const isCashPayment = booking.payment_method === 'cash';
@@ -752,21 +775,19 @@ export default function StaffOrders() {
 
 
 
-        {booking.travel_distance_km !== null &&
-          booking.travel_distance_km !== undefined && (
-            <TouchableOpacity
-              style={styles.infoRow}
-              onPress={() => void openCustomerMap(booking)}
-              disabled={!hasValidCoordinates(booking)}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="navigate-outline" size={17} color="#16865C" />
-              <Text style={styles.infoText}>
-                Jarak perjalanan: {Number(booking.travel_distance_km).toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} km
-              </Text>
-            </TouchableOpacity>
-          )}
-
+        <TouchableOpacity
+          style={styles.infoRow}
+          onPress={() => void openCustomerMap(booking)}
+          disabled={!hasValidCoordinates(booking)}
+          activeOpacity={0.7}
+        >
+          <Ionicons name="navigate-outline" size={17} color="#16865C" />
+          <Text style={styles.infoText}>
+            {displayedTravelDistance === null
+              ? 'Jarak perjalanan tidak dapat diverifikasi.'
+              : `Jarak perjalanan: ${displayedTravelDistance.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} km`}
+          </Text>
+        </TouchableOpacity>
         {booking.duration_minutes !== null &&
           booking.duration_minutes !== undefined && (
             <View style={styles.infoRow}>
@@ -798,9 +819,7 @@ export default function StaffOrders() {
         {quoteUnresolved ? (
           <View style={styles.actionNotice}>
             <Text style={styles.actionNoticeText}>
-              {booking.manual_quote_status === 'offered'
-                ? `Penawaran lama tersimpan: Rp${Number(booking.quoted_service_price).toLocaleString('id-ID')} • ${booking.quoted_duration_minutes} menit. Penawaran untuk lebih dari 10 kamar tidak dapat disetujui.`
-                : 'Permintaan lama dengan lebih dari 10 kamar tidak dapat ditawarkan berdasarkan batas layanan saat ini; gunakan Tolak Pesanan.'}
+              {houseValidationMessage || 'Penawaran lama tidak dapat dilanjutkan. Tolak pesanan lama ini.'}
             </Text>
           </View>
         ) : null}
@@ -845,7 +864,7 @@ export default function StaffOrders() {
                 color="#B7791F"
               />
               <Text style={styles.actionNoticeText}>
-                Pesanan lama ini berada di luar jangkauan maksimal 15 km dan tidak dapat disetujui. Gunakan Tolak Pesanan.
+                Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan. Gunakan Tolak Pesanan.
               </Text>
             </View>
           </View>
@@ -854,7 +873,9 @@ export default function StaffOrders() {
         {booking.status === 'pending' && (
           <View style={styles.actionSection}>
             {quoteUnresolved ? (
-              <Text style={styles.waitingText}>Penawaran lama untuk lebih dari 10 kamar tidak dapat diterima. Tolak pesanan untuk menutupnya.</Text>
+              <Text style={styles.waitingText}>{houseValidationMessage || 'Penawaran lama tidak dapat dilanjutkan. Tolak pesanan lama ini.'}</Text>
+            ) : isHouseService && !houseValidation.canProcess ? (
+              <Text style={styles.waitingText}>{houseValidationMessage}</Text>
             ) : travelApproved ? (
               <TouchableOpacity
                 style={styles.acceptButton}
@@ -883,7 +904,7 @@ export default function StaffOrders() {
               </TouchableOpacity>
             ) : (
               <Text style={styles.waitingText}>
-                Pesanan ini melebihi jangkauan layanan 15 km dan tidak dapat diterima. Tolak pesanan ini.
+                Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan. Tolak pesanan ini.
               </Text>
             )}
 
@@ -944,6 +965,9 @@ export default function StaffOrders() {
 
         {booking.status === 'accepted' && (
           <View style={styles.actionSection}>
+            {isHouseService && !houseValidation.canProcess ? (
+              <Text style={styles.waitingText}>{houseValidationMessage}</Text>
+            ) : (
             <TouchableOpacity
               style={styles.acceptButton}
               onPress={() =>
@@ -965,11 +989,15 @@ export default function StaffOrders() {
                 </>
               )}
             </TouchableOpacity>
+            )}
           </View>
         )}
 
         {booking.status === 'in_progress' && (
           <View style={styles.actionSection}>
+            {isHouseService && !houseValidation.canProcess ? (
+              <Text style={styles.waitingText}>{houseValidationMessage}</Text>
+            ) : (
             <TouchableOpacity
               style={styles.completeButton}
               onPress={() =>
@@ -997,12 +1025,14 @@ export default function StaffOrders() {
                 </>
               )}
             </TouchableOpacity>
+            )}
           </View>
         )}
 
         {booking.status === 'completed' &&
           paymentUnpaid &&
-          isCashPayment && (
+          isCashPayment &&
+          (!isHouseService || houseValidation.canProcess) && (
             <View style={styles.actionSection}>
               <View style={styles.actionNotice}>
                 <Ionicons

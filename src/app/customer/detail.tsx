@@ -6,6 +6,7 @@ import * as SecureStore from 'expo-secure-store';
 import LocationMap from '../../components/LocationMap';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import API_URL, { ApiError, apiRequest, getProfileImageUrl } from '../../services/api';
+import { validateHouseBooking } from '../../services/houseBookingValidation';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -230,10 +231,40 @@ export default function DetailOrderScreen() {
   const [showEditDatePicker, setShowEditDatePicker] = useState(false);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const isHouseService = Number(booking?.service_id) === 4;
+  const houseRestrictionApplies =
+    isHouseService &&
+    ['pending', 'accepted', 'in_progress'].includes(booking?.status ?? '');
+  const houseValidation = validateHouseBooking({
+    serviceId: booking?.service_id,
+    bedroomCount: booking?.bedroom_count,
+    latitude: booking?.latitude,
+    longitude: booking?.longitude,
+  });
   const isManualQuoteUnresolved =
     booking?.manual_quote_status === 'pending' || booking?.manual_quote_status === 'offered';
   const isTravelApprovalUnresolved =
-    booking?.requires_staff_confirmation === true && booking.staff_confirmation_status !== 'approved';
+    isHouseService
+      ? houseRestrictionApplies && houseValidation.locationMessage !== null
+      : booking?.requires_staff_confirmation === true && booking.staff_confirmation_status !== 'approved';
+  const houseValidationMessage = houseRestrictionApplies
+    ? houseValidation.messages.join(' ')
+    : '';
+  const legacyQuoteBlockMessage = houseValidationMessage
+    ? houseValidationMessage
+    : 'Penawaran lama tidak dapat dilanjutkan. Pesanan ini hanya dapat ditolak atau dibatalkan.';
+  const storedTravelDistance = booking?.travel_distance_km;
+  const parsedStoredTravelDistance =
+    storedTravelDistance === null ||
+    storedTravelDistance === undefined ||
+    (typeof storedTravelDistance === 'string' && storedTravelDistance.trim() === '')
+      ? null
+      : Number(storedTravelDistance);
+  const displayedTravelDistance = isHouseService
+    ? houseValidation.distanceKm
+    : parsedStoredTravelDistance !== null && Number.isFinite(parsedStoredTravelDistance)
+      ? parsedStoredTravelDistance
+      : null;
 
   const isEditBedroomCountInvalid =
     Number(booking?.service_id) === 4 &&
@@ -456,22 +487,12 @@ export default function DetailOrderScreen() {
     }
 
     if (serviceId === 4 && Number(selectedBedroomCount) > 10) {
-      clearEditAvailability('Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.');
+      clearEditAvailability('Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.');
       return;
     }
 
     if (isManualQuoteUnresolved && serviceId === 4) {
-      const preferredSlots = Array.from({ length: 18 }, (_, index) => {
-        const minutes = 8 * 60 + index * 30;
-        return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-      });
-      setAvailableEditSlots(preferredSlots);
-      setEditTime((current) => preserveSelectedTime && preferredSlots.includes(current) ? current : '');
-      setEditServicePrice(null);
-      setEditDurationMinutes(null);
-      setEditHouseSize(null);
-      setEditAvailabilityMessage('Waktu ini masih preferensi. Jadwal final diperiksa setelah penawaran disetujui.');
-      setIsLoadingEditSlots(false);
+      clearEditAvailability('Penawaran lama tidak dapat dilanjutkan. Tolak atau batalkan pesanan ini.');
       return;
     }
 
@@ -500,7 +521,9 @@ export default function DetailOrderScreen() {
       (!isPositiveInteger(selectedBedroomCount) ||
         Number(selectedBedroomCount) > 10)
     ) {
-      clearEditAvailability('Jumlah kamar tidur harus antara 1 sampai 10.');
+      clearEditAvailability(Number(selectedBedroomCount) > 10
+        ? 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
+        : 'Jumlah kamar tidur harus bilangan bulat antara 1 sampai 10.');
       return;
     }
 
@@ -774,16 +797,14 @@ export default function DetailOrderScreen() {
     }
   };
 
-  const respondToManualQuote = (decision: 'accept' | 'reject') => {
+  const respondToManualQuote = () => {
     if (!booking || booking.manual_quote_status !== 'offered') return;
     Alert.alert(
-      decision === 'accept' ? 'Setujui penawaran?' : 'Tolak penawaran?',
-      decision === 'accept'
-        ? 'Jadwal pilihan akan diperiksa. Jika tersedia, harga dan durasi menjadi final.'
-        : 'Permintaan rumah ini akan ditutup.',
+      'Tolak penawaran?',
+      'Permintaan rumah ini akan ditutup.',
       [
         { text: 'Kembali', style: 'cancel' },
-        { text: decision === 'accept' ? 'Setujui' : 'Tolak', style: decision === 'reject' ? 'destructive' : 'default', onPress: () => {
+        { text: 'Tolak', style: 'destructive', onPress: () => {
           void (async () => {
             try {
               const token = await SecureStore.getItemAsync('authToken');
@@ -798,9 +819,9 @@ export default function DetailOrderScreen() {
                   Authorization: `Bearer ${token}`,
                   'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ decision }),
+                body: JSON.stringify({ decision: 'reject' }),
               });
-              Alert.alert('Berhasil', decision === 'accept' ? 'Penawaran disetujui.' : 'Penawaran ditolak.');
+              Alert.alert('Berhasil', 'Penawaran ditolak.');
               await loadBooking();
             } catch (error) {
               if (error instanceof ApiError && error.status === 401) {
@@ -947,9 +968,19 @@ export default function DetailOrderScreen() {
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>Informasi Layanan</Text>
             <DetailRow label="Layanan" value={booking.service_name} />
+            {houseRestrictionApplies && houseValidation.messages.length > 0 ? (
+              <View style={styles.statusBox}>
+                <Text style={styles.statusText}>{houseValidation.messages.join('\n')}</Text>
+                <Text style={styles.editHelperText}>Pesanan ini tidak dapat dilanjutkan. Gunakan tindakan Tolak atau Batalkan yang tersedia.</Text>
+              </View>
+            ) : null}
             <DetailRow
               label="Harga layanan"
-              value={isManualQuoteUnresolved ? 'Menunggu penawaran Staff' : formatRupiah(booking.service_price)}
+              value={isManualQuoteUnresolved
+                ? legacyQuoteBlockMessage
+                : houseRestrictionApplies && houseValidation.bedroomMessage
+                  ? houseValidation.bedroomMessage
+                  : formatRupiah(booking.service_price)}
             />
 
             {booking.room_count !== null ? (
@@ -1024,16 +1055,24 @@ export default function DetailOrderScreen() {
             <Text style={styles.subSectionTitle}>Biaya Perjalanan</Text>
             <DetailRow
               label="Jarak"
-              value={`${Number(booking.travel_distance_km ?? 0).toFixed(2)} km`}
+              value={isHouseService
+                ? displayedTravelDistance === null
+                  ? 'Lokasi tidak dapat diverifikasi'
+                  : `${displayedTravelDistance.toFixed(2)} km`
+                : displayedTravelDistance === null
+                  ? 'Jarak tidak dapat diverifikasi'
+                  : `${displayedTravelDistance.toFixed(2)} km`}
             />
             <DetailRow
               label="Biaya perjalanan"
-              value={isTravelApprovalUnresolved
-                ? 'Menunggu konfirmasi Staff'
-                : formatRupiah(booking.travel_fee)}
+              value={houseRestrictionApplies && houseValidation.locationMessage
+                ? houseValidation.locationMessage
+                : isTravelApprovalUnresolved
+                  ? 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
+                  : formatRupiah(booking.travel_fee)}
             />
 
-            {booking.requires_staff_confirmation ? (
+            {!isHouseService && booking.requires_staff_confirmation ? (
               <DetailRow
                 label="Konfirmasi petugas"
                 value={
@@ -1052,42 +1091,46 @@ export default function DetailOrderScreen() {
             {isManualQuoteUnresolved ? (
               <View style={styles.statusBox}>
                 <Text style={styles.statusText}>
-                  {booking.manual_quote_status === 'offered'
-                    ? `Penawaran Staff: ${formatRupiah(booking.quoted_service_price)} • ${booking.quoted_duration_minutes} menit`
-                    : 'Permintaan penawaran rumah sedang menunggu Staff.'}
+                  {legacyQuoteBlockMessage}
                 </Text>
                 {booking.manual_quote_status === 'offered' ? (
                   <View style={styles.staffActions}>
-                    {Number(booking.bedroom_count) <= 10 ? (
-                      <TouchableOpacity style={styles.callButton} onPress={() => respondToManualQuote('accept')}>
-                        <Text style={styles.staffActionText}>Setujui Penawaran</Text>
-                      </TouchableOpacity>
-                    ) : (
-                      <Text style={styles.editHelperText}>Penawaran lama untuk lebih dari 10 kamar tidak dapat disetujui berdasarkan batas layanan saat ini.</Text>
-                    )}
-                    <TouchableOpacity style={styles.whatsappButton} onPress={() => respondToManualQuote('reject')}>
+                    <Text style={styles.editHelperText}>Penawaran lama hanya dapat ditolak dan ditutup.</Text>
+                    <TouchableOpacity style={styles.whatsappButton} onPress={respondToManualQuote}>
                       <Text style={styles.staffActionText}>Tolak</Text>
                     </TouchableOpacity>
                   </View>
                 ) : null}
-                <Text style={styles.editHelperText}>Total dan jadwal final ditentukan setelah penawaran disetujui dan waktu tersedia.</Text>
+                <Text style={styles.editHelperText}>Penawaran lama hanya dapat ditolak; harga atau jadwalnya tidak dapat disetujui lewat penawaran manual.</Text>
               </View>
             ) : null}
             <DetailRow
               label="Harga layanan"
-              value={isManualQuoteUnresolved ? 'Menunggu penawaran Staff' : formatRupiah(booking.service_price)}
+              value={isManualQuoteUnresolved
+                ? legacyQuoteBlockMessage
+                : houseRestrictionApplies && houseValidation.bedroomMessage
+                  ? houseValidation.bedroomMessage
+                  : formatRupiah(booking.service_price)}
             />
             <DetailRow
               label="Biaya perjalanan"
-              value={isTravelApprovalUnresolved
-                ? 'Menunggu konfirmasi Staff'
-                : formatRupiah(booking.travel_fee)}
+              value={houseRestrictionApplies && houseValidation.locationMessage
+                ? houseValidation.locationMessage
+                : isTravelApprovalUnresolved
+                  ? 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
+                  : formatRupiah(booking.travel_fee)}
             />
 
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>Total Pembayaran</Text>
               <Text style={styles.totalValue}>
-                {isManualQuoteUnresolved || isTravelApprovalUnresolved ? 'Belum final' : formatRupiah(booking.total_price)}
+                {houseRestrictionApplies && houseValidation.messages.length > 0
+                  ? houseValidation.messages.join(' ')
+                  : isManualQuoteUnresolved
+                    ? legacyQuoteBlockMessage
+                    : isTravelApprovalUnresolved
+                      ? 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
+                      : formatRupiah(booking.total_price)}
               </Text>
             </View>
 
@@ -1267,7 +1310,7 @@ export default function DetailOrderScreen() {
                   />
                   <Text style={styles.editHelperText}>
                     {isManualQuoteUnresolved
-                      ? 'Jumlah kamar rumah mengikuti permintaan penawaran yang sudah dikirim.'
+                    ? 'Booking rumah hanya menerima 1–10 kamar tidur.'
                       : 'Jumlah kamar menentukan ukuran rumah, harga, dan durasi pembersihan.'}
                   </Text>
 
@@ -1278,7 +1321,7 @@ export default function DetailOrderScreen() {
       : Number(editBedroomCount) < 1
         ? 'Jumlah kamar tidur minimal 1.'
         : Number(editBedroomCount) > 10
-          ? 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.'
+          ? 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
           : 'Jumlah kamar tidur tidak valid.'}
   </Text>
 ) : null}

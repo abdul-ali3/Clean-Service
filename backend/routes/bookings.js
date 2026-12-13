@@ -1,4 +1,4 @@
-﻿
+
 const express = require('express');
 const pool = require('../db');
 const authenticateToken = require('../middleware/authMiddleware');
@@ -19,6 +19,39 @@ const {
   filterAvailableSlots,
   getExistingBookings,
 } = require('../utils/scheduleHelper');
+
+const BEDROOM_LIMIT_MESSAGE = 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.';
+const DISTANCE_LIMIT_MESSAGE = 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.';
+
+function getHouseBookingLimitError(booking) {
+  if (Number(booking.service_id) !== BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID) {
+    return null;
+  }
+
+  const bedroomCount = Number(booking.bedroom_count);
+  if (bedroomCount > 10) return BEDROOM_LIMIT_MESSAGE;
+  if (!Number.isInteger(bedroomCount) || bedroomCount < 1) {
+    return 'Jumlah kamar tidur pada pesanan tidak valid.';
+  }
+
+  if (
+    booking.latitude === null || booking.latitude === undefined || booking.latitude === '' ||
+    booking.longitude === null || booking.longitude === undefined || booking.longitude === '' ||
+    (typeof booking.latitude === 'string' && booking.latitude.trim() === '') ||
+    (typeof booking.longitude === 'string' && booking.longitude.trim() === '')
+  ) {
+    return 'Booking ditolak. Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.';
+  }
+
+  try {
+    const travel = calculateTravelCost(Number(booking.latitude), Number(booking.longitude));
+    return travel.distanceKm > 15 ? DISTANCE_LIMIT_MESSAGE : null;
+  } catch (error) {
+    return error.code === 'OUT_OF_SERVICE_RANGE'
+      ? DISTANCE_LIMIT_MESSAGE
+      : 'Booking ditolak. Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.';
+  }
+}
 
 
 // GET AVAILABLE BOOKING SCHEDULE (CUSTOMER ONLY)
@@ -134,17 +167,6 @@ router.get(
 
       const dayOfWeek = parsedDate.getUTCDay();
 
-      if (!BOOKING_CONFIG.WORKING_DAYS.includes(dayOfWeek)) {
-        return res.status(200).json({
-          status: 'success',
-          message: 'Tidak ada jadwal karena hari tersebut bukan hari operasional.',
-          data: {
-            date,
-            available_slots: [],
-          },
-        });
-      }
-
       const serviceId = Number(service_id);
 
       if (!Number.isInteger(serviceId) || serviceId <= 0) {
@@ -176,7 +198,7 @@ router.get(
       ) {
         return res.status(400).json({
           status: 'error',
-          message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.',
+          message: BEDROOM_LIMIT_MESSAGE,
         });
       }
 
@@ -247,6 +269,14 @@ router.get(
           }
           throw error;
         }
+      }
+
+      if (!BOOKING_CONFIG.WORKING_DAYS.includes(dayOfWeek)) {
+        return res.status(200).json({
+          status: 'success',
+          message: 'Tidak ada jadwal karena hari tersebut bukan hari operasional.',
+          data: { date, available_slots: [] },
+        });
       }
 
       const slots = generateTimeSlots(durationMinutes);
@@ -1277,16 +1307,18 @@ router.patch(
           ? current.bedroom_count
           : bedroom_count;
 
-      if (
-        Number(current.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID &&
-        Number(requestedBedroomCount) > 10
-      ) {
-        await client.query('ROLLBACK');
-        transactionStarted = false;
-        return res.status(400).json({
-          status: 'error',
-          message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.',
+      if (Number(current.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID) {
+        const limitError = getHouseBookingLimitError({
+          service_id: current.service_id,
+          bedroom_count: requestedBedroomCount,
+          latitude,
+          longitude,
         });
+        if (limitError) {
+          await client.query('ROLLBACK');
+          transactionStarted = false;
+          return res.status(400).json({ status: 'error', message: limitError });
+        }
       }
 
       if (
@@ -1659,61 +1691,9 @@ router.patch(
       }
 
       const currentBooking = currentResult.rows[0];
-      const isHouseService =
-        Number(currentBooking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID;
-
-      if (isHouseService) {
-        const bedroomCount = Number(currentBooking.bedroom_count);
-
-        if (bedroomCount > 10) {
-          return res.status(400).json({
-            status: 'error',
-            message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.',
-          });
-        }
-
-        if (!Number.isInteger(bedroomCount) || bedroomCount < 1) {
-          return res.status(400).json({
-            status: 'error',
-            message: 'Jumlah kamar tidur pada pesanan tidak valid.',
-          });
-        }
-
-        if (
-          currentBooking.latitude === null ||
-          currentBooking.latitude === undefined ||
-          currentBooking.latitude === '' ||
-          currentBooking.longitude === null ||
-          currentBooking.longitude === undefined ||
-          currentBooking.longitude === ''
-        ) {
-          return res.status(400).json({
-            status: 'error',
-            message: 'Lokasi pesanan belum dapat diverifikasi karena koordinat tidak lengkap.',
-          });
-        }
-
-        let travelResult;
-        try {
-          travelResult = calculateTravelCost(
-            Number(currentBooking.latitude),
-            Number(currentBooking.longitude)
-          );
-        } catch (error) {
-          return res.status(400).json({
-            status: 'error',
-            message: error.code === 'OUT_OF_SERVICE_RANGE'
-              ? error.message
-              : 'Lokasi pesanan tidak valid dan tidak dapat diverifikasi.',
-          });
-        }
-
-        if (travelResult.distanceKm > 15) {
-          return res.status(400).json({
-            status: 'error',
-            message: 'Maaf, lokasi Anda berada di luar jangkauan layanan CleanService. Jarak maksimal layanan adalah 15 km.',
-          });
-        }
+      const limitError = getHouseBookingLimitError(currentBooking);
+      if (limitError) {
+        return res.status(400).json({ status: 'error', message: limitError });
       }
 
       const result = await pool.query(
@@ -1724,6 +1704,8 @@ router.patch(
          WHERE id = $2
            AND status = 'pending'
            AND (
+             service_id = $3
+             OR
              requires_staff_confirmation = false
              OR staff_confirmation_status = 'approved'
            )
@@ -1731,7 +1713,8 @@ router.patch(
            AND (
              service_id <> $3
              OR (
-               bedroom_count <= 10
+               bedroom_count BETWEEN 1 AND 10
+               AND bedroom_count IS NOT DISTINCT FROM $7
                AND latitude IS NOT DISTINCT FROM $4
                AND longitude IS NOT DISTINCT FROM $5
              )
@@ -1771,6 +1754,7 @@ router.patch(
           currentBooking.latitude,
           currentBooking.longitude,
           currentBooking.service_id,
+          currentBooking.bedroom_count,
         ]
       );
 
@@ -1937,6 +1921,26 @@ router.patch(
     }
 
     try {
+      const currentResult = await pool.query(
+        `SELECT service_id, bedroom_count, latitude, longitude
+         FROM bookings
+         WHERE id = $1 AND staff_id = $2 AND status = 'accepted'`,
+        [bookingId, req.user.id]
+      );
+
+      if (currentResult.rows.length === 0) {
+        return res.status(404).json({
+          status: 'error',
+          message: 'Pemesanan tidak ditemukan, bukan tugas Anda, atau belum dapat dimulai.',
+        });
+      }
+
+      const currentBooking = currentResult.rows[0];
+      const limitError = getHouseBookingLimitError(currentBooking);
+      if (limitError) {
+        return res.status(400).json({ status: 'error', message: limitError });
+      }
+
       const result = await pool.query(
         `UPDATE bookings
          SET status = 'in_progress',
@@ -1944,6 +1948,16 @@ router.patch(
          WHERE id = $1
            AND staff_id = $2
            AND status = 'accepted'
+           AND (
+             service_id <> $3
+             OR (
+               bedroom_count BETWEEN 1 AND 10
+               AND bedroom_count IS NOT DISTINCT FROM $7
+               AND latitude IS NOT DISTINCT FROM $4
+               AND longitude IS NOT DISTINCT FROM $5
+             )
+           )
+           AND service_id IS NOT DISTINCT FROM $6
          RETURNING
            id,
            customer_id,
@@ -1971,7 +1985,15 @@ router.patch(
            travel_fee,
            requires_staff_confirmation,
            staff_confirmation_status`,
-        [bookingId, req.user.id]
+         [
+           bookingId,
+           req.user.id,
+           BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID,
+           currentBooking.latitude,
+           currentBooking.longitude,
+           currentBooking.service_id,
+           currentBooking.bedroom_count,
+         ]
       );
 
       if (result.rows.length === 0) {
@@ -2027,6 +2049,26 @@ router.patch(
     }
 
     try {
+      const currentResult = await pool.query(
+        `SELECT service_id, bedroom_count, latitude, longitude
+         FROM bookings
+         WHERE id = $1 AND staff_id = $2 AND status = 'in_progress'`,
+        [bookingId, req.user.id]
+      );
+
+      if (currentResult.rows.length === 0) {
+        return res.status(404).json({
+          status: 'error',
+          message: 'Pemesanan tidak ditemukan, bukan tugas Anda, atau belum dapat diselesaikan.',
+        });
+      }
+
+      const currentBooking = currentResult.rows[0];
+      const limitError = getHouseBookingLimitError(currentBooking);
+      if (limitError) {
+        return res.status(400).json({ status: 'error', message: limitError });
+      }
+
       const result = await pool.query(
         `UPDATE bookings
          SET status = 'completed',
@@ -2034,6 +2076,16 @@ router.patch(
          WHERE id = $1
            AND staff_id = $2
            AND status = 'in_progress'
+           AND (
+             service_id <> $3
+             OR (
+               bedroom_count BETWEEN 1 AND 10
+               AND bedroom_count IS NOT DISTINCT FROM $7
+               AND latitude IS NOT DISTINCT FROM $4
+               AND longitude IS NOT DISTINCT FROM $5
+             )
+           )
+           AND service_id IS NOT DISTINCT FROM $6
          RETURNING
            id,
            customer_id,
@@ -2061,7 +2113,15 @@ router.patch(
            travel_fee,
            requires_staff_confirmation,
            staff_confirmation_status`,
-        [bookingId, req.user.id]
+         [
+           bookingId,
+           req.user.id,
+           BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID,
+           currentBooking.latitude,
+           currentBooking.longitude,
+           currentBooking.service_id,
+           currentBooking.bedroom_count,
+         ]
       );
 
       if (result.rows.length === 0) {
@@ -2116,19 +2176,72 @@ router.patch(
       });
     }
 
+    const client = await pool.connect();
+    let transactionStarted = false;
+
     try {
-      const result = await pool.query(
+      await client.query('BEGIN');
+      transactionStarted = true;
+
+      const currentResult = await client.query(
+        `SELECT
+           b.id,
+           b.customer_id,
+           b.staff_id,
+           b.status,
+           b.service_id,
+           b.bedroom_count,
+           b.latitude,
+           b.longitude,
+           p.id AS payment_id,
+           p.amount,
+           p.payment_method,
+           p.payment_status
+         FROM bookings b
+         INNER JOIN payments p ON p.booking_id = b.id
+         WHERE b.id = $1
+           AND b.staff_id = $2
+           AND b.status = 'completed'
+           AND p.payment_status = 'unpaid'
+         FOR UPDATE OF b, p`,
+        [bookingId, req.user.id]
+      );
+
+      if (currentResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(404).json({
+          status: 'error',
+          message:
+            'Pembayaran tidak ditemukan, bukan tugas Anda, pekerjaan belum selesai, atau pembayaran sudah dikonfirmasi.',
+        });
+      }
+
+      const booking = currentResult.rows[0];
+      const limitError = getHouseBookingLimitError(booking);
+      if (limitError) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(400).json({ status: 'error', message: limitError });
+      }
+
+      const result = await client.query(
         `UPDATE payments p
          SET payment_status = 'paid',
              confirmed_by = $1,
              paid_at = CURRENT_TIMESTAMP,
              updated_at = CURRENT_TIMESTAMP
          FROM bookings b
-         WHERE p.booking_id = b.id
+         WHERE p.id = $3
+           AND p.booking_id = b.id
            AND b.id = $2
            AND b.staff_id = $1
            AND b.status = 'completed'
            AND p.payment_status = 'unpaid'
+           AND b.service_id IS NOT DISTINCT FROM $4
+           AND b.bedroom_count IS NOT DISTINCT FROM $5
+           AND b.latitude IS NOT DISTINCT FROM $6
+           AND b.longitude IS NOT DISTINCT FROM $7
          RETURNING
            p.id,
            p.booking_id,
@@ -2140,16 +2253,28 @@ router.patch(
            p.paid_at,
            p.created_at,
            p.updated_at`,
-        [req.user.id, bookingId]
+        [
+          req.user.id,
+          bookingId,
+          booking.payment_id,
+          booking.service_id,
+          booking.bedroom_count,
+          booking.latitude,
+          booking.longitude,
+        ]
       );
 
       if (result.rows.length === 0) {
-        return res.status(404).json({
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(409).json({
           status: 'error',
-          message:
-            'Pembayaran tidak ditemukan, bukan tugas Anda, pekerjaan belum selesai, atau pembayaran sudah dikonfirmasi.',
+          message: 'Data pembayaran atau pemesanan berubah. Muat ulang pesanan.',
         });
       }
+
+      await client.query('COMMIT');
+      transactionStarted = false;
 
       // Beri tahu Customer bahwa pembayaran tunai sudah dikonfirmasi.
       await createNotification({
@@ -2169,12 +2294,17 @@ router.patch(
         data: result.rows[0],
       });
     } catch (error) {
+      if (transactionStarted) {
+        try { await client.query('ROLLBACK'); } catch {}
+      }
       console.error('Confirm payment error:', error.message);
 
       return res.status(500).json({
         status: 'error',
-        message: 'Terjadi kesalahan pada server.',
+        message: 'Terjadi kesalahan saat mengonfirmasi pembayaran.',
       });
+    } finally {
+      client.release();
     }
   }
 );
@@ -2196,21 +2326,6 @@ router.patch(
       });
     }
 
-    const travelFee = Number(travel_fee);
-
-    if (
-      travel_fee === undefined ||
-      travel_fee === null ||
-      travel_fee === '' ||
-      !Number.isSafeInteger(travelFee) ||
-      travelFee < 0
-    ) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Biaya perjalanan harus berupa bilangan bulat nol atau lebih.',
-      });
-    }
-
     const client = await pool.connect();
 
     try {
@@ -2220,6 +2335,8 @@ router.patch(
         `SELECT
            id,
            customer_id,
+           service_id,
+           bedroom_count,
            service_price,
            status,
            manual_quote_status,
@@ -2243,6 +2360,32 @@ router.patch(
       }
 
       const booking = bookingResult.rows[0];
+      const isHouseService =
+        Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID;
+
+      if (isHouseService) {
+        const limitError = getHouseBookingLimitError(booking);
+        if (limitError) {
+          await client.query('ROLLBACK');
+          return res.status(400).json({ status: 'error', message: limitError });
+        }
+      }
+
+      const requestedTravelFee = Number(travel_fee);
+      if (
+        !isHouseService &&
+        (travel_fee === undefined ||
+          travel_fee === null ||
+          travel_fee === '' ||
+          !Number.isSafeInteger(requestedTravelFee) ||
+          requestedTravelFee < 0)
+      ) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          status: 'error',
+          message: 'Biaya perjalanan harus berupa bilangan bulat nol atau lebih.',
+        });
+      }
 
       let calculatedTravel;
       try {
@@ -2260,18 +2403,23 @@ router.patch(
         });
       }
 
-      if (!calculatedTravel.requiresStaffConfirmation) {
+      if (!isHouseService && !calculatedTravel.requiresStaffConfirmation) {
         await client.query('ROLLBACK');
         return res.status(409).json({
           status: 'error',
-          message: 'Konfirmasi Staff hanya diperlukan untuk jarak lebih dari 15 km.',
+          message: 'Konfirmasi Staff tidak tersedia. Jarak layanan maksimal 15 km dari pusat layanan.',
         });
       }
 
+      const confirmationAlreadyProcessed =
+        booking.staff_confirmation_status === 'approved' ||
+        booking.staff_confirmation_status === 'rejected';
       if (
         booking.status !== 'pending' ||
-        booking.requires_staff_confirmation !== true ||
-        booking.staff_confirmation_status !== 'pending'
+        (isHouseService
+          ? confirmationAlreadyProcessed
+          : booking.requires_staff_confirmation !== true ||
+            booking.staff_confirmation_status !== 'pending')
       ) {
         await client.query('ROLLBACK');
 
@@ -2284,6 +2432,9 @@ router.patch(
       const manualQuoteUnresolved =
         booking.manual_quote_status === 'pending' ||
         booking.manual_quote_status === 'offered';
+      const travelFee = isHouseService
+        ? calculatedTravel.travelFee
+        : requestedTravelFee;
       const totalPrice = Number(booking.service_price) + travelFee;
       const paymentAmount = manualQuoteUnresolved ? 0 : totalPrice;
 
@@ -2293,9 +2444,33 @@ router.patch(
              staff_confirmation_status = 'approved',
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $2
+           AND service_id IS NOT DISTINCT FROM $3
+           AND bedroom_count IS NOT DISTINCT FROM $4
+           AND latitude IS NOT DISTINCT FROM $5
+           AND longitude IS NOT DISTINCT FROM $6
+           AND status = 'pending'
+           AND requires_staff_confirmation IS NOT DISTINCT FROM $7
+           AND staff_confirmation_status IS NOT DISTINCT FROM $8
          RETURNING id, travel_fee, staff_confirmation_status`,
-        [travelFee, bookingId]
+        [
+          travelFee,
+          bookingId,
+          booking.service_id,
+          booking.bedroom_count,
+          booking.latitude,
+          booking.longitude,
+          booking.requires_staff_confirmation,
+          booking.staff_confirmation_status,
+        ]
       );
+
+      if (updateBooking.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          status: 'error',
+          message: 'Data pemesanan berubah atau konfirmasi sudah diproses. Muat ulang pesanan.',
+        });
+      }
 
       const updatePayment = await client.query(
         `UPDATE payments

@@ -107,7 +107,7 @@ export default function BookingScreen() {
         setEstimatedTravelFee(null);
         setRequiresStaffConfirmation(null);
         setBookingTime('');
-        setAvailabilityMessage('Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.');
+        setAvailabilityMessage('Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.');
         return;
       }
 
@@ -316,7 +316,7 @@ export default function BookingScreen() {
         Number(bedroomCount) > 10)) {
       nextErrors.bedroomCount =
         Number(bedroomCount) > 10
-          ? 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.'
+          ? 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
           : 'Jumlah kamar tidur harus bilangan bulat antara 1 sampai 10.';
     }
 
@@ -531,7 +531,7 @@ return (
 
                   {requiresStaffConfirmation === true ? (
                     <Text style={styles.errorText}>
-                      Biaya perjalanan menunggu konfirmasi Staff.
+                      Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.
                     </Text>
                   ) : estimatedTravelFee !== null &&
                     requiresStaffConfirmation === false ? (
@@ -580,15 +580,11 @@ return (
               </Text>
 
               <Text style={styles.helperText}>
-                Rumah di atas 10 kamar dapat mengirim permintaan penawaran khusus.
+                Booking rumah hanya menerima 1–10 kamar tidur.
               </Text>
 
               <Text style={styles.helperText}>
                 Harga dan durasi pembersihan disesuaikan dengan jumlah kamar tidur.
-              </Text>
-
-              <Text style={styles.helperText}>
-                Staff akan mengirim harga dan durasi melalui detail pesanan untuk Anda setujui atau tolak.
               </Text>
             </View>
             )}
@@ -618,7 +614,7 @@ return (
             {errors.bedroomCount ? <Text style={styles.errorText}>{errors.bedroomCount}</Text> : null}
             {isHouseBedroomCountOverLimit ? (
               <Text style={styles.errorText}>
-                Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.
+                Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.
               </Text>
             ) : null}
             <Text style={styles.helperText}>

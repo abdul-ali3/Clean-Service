@@ -18,7 +18,7 @@ function calculateTravelCost(latitude, longitude) {
   return {
     latitude,
     longitude,
-    distanceKm,
+    distanceKm: travelResult.distanceKm,
     travelFee: travelResult.travelFee,
     requiresStaffConfirmation:
       travelResult.requiresStaffConfirmation,
