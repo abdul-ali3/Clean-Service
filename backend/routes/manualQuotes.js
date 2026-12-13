@@ -37,6 +37,9 @@ router.get('/:id/manual-quote-estimate', authenticateToken, authorizeRole('staff
 
     const booking = result.rows[0];
     const bedroomCount = Number(booking.bedroom_count);
+    if (Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID && bedroomCount > 10) {
+      return res.status(400).json({ status: 'error', message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.' });
+    }
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
       Number(booking.service_id) !== BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID ||
@@ -105,6 +108,10 @@ router.post('/:id/manual-quote', authenticateToken, authorizeRole('staff'), asyn
       return res.status(404).json({ status: 'error', message: 'Pemesanan tidak ditemukan.' });
     }
     const booking = current.rows[0];
+    if (Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID && Number(booking.bedroom_count) > 10) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ status: 'error', message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.' });
+    }
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
       Number(booking.service_id) !== 4 || Number(booking.bedroom_count) <= 10 ||
@@ -192,6 +199,11 @@ router.patch('/my-bookings/:id/manual-quote-response', authenticateToken, author
         data: { bookingId, screen: 'staff-bookings' },
       });
       return res.status(200).json({ status: 'success', message: 'Penawaran ditolak dan permintaan rumah ditutup.', data: rejected.rows[0] });
+    }
+
+    if (Number(booking.bedroom_count) > 10) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ status: 'error', message: 'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.' });
     }
 
     const price = Number(booking.quoted_service_price);

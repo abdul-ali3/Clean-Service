@@ -1,4 +1,4 @@
-﻿const pool = require('../db');
+const pool = require('../db');
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 
@@ -37,6 +37,7 @@ async function createNotification({
     const messages = tokenResult.rows.map((token) => ({
       to: token.expo_push_token,
       sound: 'default',
+      channelId: 'cleanservice-default',
       title,
       body: message,
       data: {
@@ -66,16 +67,43 @@ async function createNotification({
 
       const pushResult = await response.json();
 
-      if (pushResult.data) {
-        pushResult.data.forEach((ticket, index) => {
-          if (ticket.status === 'error') {
+      if (Array.isArray(pushResult.data)) {
+        for (const [index, ticket] of pushResult.data.entries()) {
+          if (ticket.status !== 'error') continue;
+
+          console.error(
+            'Expo Push ticket error:',
+            ticket.message,
+            ticket.details || ''
+          );
+
+          if (ticket.details?.error !== 'DeviceNotRegistered') continue;
+
+          const token = tokenResult.rows[index];
+          if (!token) {
             console.error(
-              'Expo Push ticket error:',
-              ticket.message,
-              ticket.details || ''
+              'Expo Push ticket has no matching push token row.',
+              index
+            );
+            continue;
+          }
+
+          try {
+            await pool.query(
+              `UPDATE push_tokens
+               SET is_active = FALSE, updated_at = NOW()
+               WHERE id = $1 AND is_active = TRUE`,
+              [token.id]
+            );
+          } catch (deactivationError) {
+            console.error(
+              'Failed to deactivate unregistered push token:',
+              deactivationError.message
             );
           }
-        });
+        }
+      } else if (pushResult.data) {
+        console.error('Unexpected Expo Push ticket response format.');
       }
     } catch (pushError) {
       console.error('Expo Push sending error:', pushError.message);

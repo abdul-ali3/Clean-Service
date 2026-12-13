@@ -10,16 +10,25 @@ function calculateTravelFee(distanceKm) {
     throw new Error('Jarak perjalanan tidak valid.');
   }
 
+  const maximumDistance =
+    BOOKING_CONFIG.TRAVEL_FEE_RULES[
+      BOOKING_CONFIG.TRAVEL_FEE_RULES.length - 1
+    ]?.maxDistance;
+
+  if (Number.isFinite(maximumDistance) && distanceKm > maximumDistance) {
+    const error = new Error(
+      'Maaf, lokasi Anda berada di luar jangkauan layanan CleanService. Jarak maksimal layanan adalah 15 km.'
+    );
+    error.code = 'OUT_OF_SERVICE_RANGE';
+    throw error;
+  }
+
   const travelRule = BOOKING_CONFIG.TRAVEL_FEE_RULES.find(
     (rule) => distanceKm <= rule.maxDistance
   );
 
   if (!travelRule) {
-    return {
-      distanceKm,
-      travelFee: null,
-      requiresStaffConfirmation: true,
-    };
+    throw new Error('Aturan biaya perjalanan tidak ditemukan untuk jarak ini.');
   }
 
   return {

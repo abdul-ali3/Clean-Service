@@ -7,7 +7,7 @@ function calculateHousePricing(bedroomCount) {
 
   if (bedroomCount > 10) {
     throw new Error(
-      'Rumah dengan lebih dari 10 kamar tidur harus menghubungi Staff.'
+      'Maaf, layanan CleanService hanya menerima maksimal 10 kamar tidur. Silakan sesuaikan jumlah kamar Anda.'
     );
   }
 
@@ -30,28 +30,7 @@ function calculateHousePricing(bedroomCount) {
 }
 
 function calculateManualHouseQuoteEstimate(bedroomCount) {
-  if (!Number.isSafeInteger(bedroomCount) || bedroomCount <= 10) {
-    throw new Error('Estimasi khusus hanya berlaku untuk rumah di atas 10 kamar tidur.');
-  }
-
-  const rules = BOOKING_CONFIG.HOUSE_SIZE_RULES;
-  const lastRule = rules[rules.length - 1];
-  const previousRule = rules[rules.length - 2];
-  if (!lastRule || !previousRule || lastRule.maxBedrooms <= previousRule.maxBedrooms) {
-    throw new Error('Aturan estimasi rumah belum lengkap.');
-  }
-
-  const bedroomsPerStep = lastRule.maxBedrooms - previousRule.maxBedrooms;
-  const pricePerBedroom = (lastRule.price - previousRule.price) / bedroomsPerStep;
-  const minutesPerBedroom = (lastRule.duration - previousRule.duration) / bedroomsPerStep;
-  const extraBedrooms = bedroomCount - lastRule.maxBedrooms;
-
-  return {
-    bedroomCount,
-    houseSize: null,
-    servicePrice: lastRule.price + extraBedrooms * pricePerBedroom,
-    durationMinutes: lastRule.duration + extraBedrooms * minutesPerBedroom,
-  };
+  return calculateHousePricing(bedroomCount);
 }
 
 module.exports = {

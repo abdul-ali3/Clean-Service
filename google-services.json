@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "341588274853",
+    "project_id": "cleanservice-4b805",
+    "storage_bucket": "cleanservice-4b805.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:341588274853:android:efa520c03f6d94c5cda74c",
+        "android_client_info": {
+          "package_name": "com.cleanservice.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBu2SQSkGWiy-ljKdVsbebFGNb1YTP3WEU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

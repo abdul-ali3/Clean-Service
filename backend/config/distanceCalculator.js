@@ -33,7 +33,9 @@ function calculateDistanceKm(lat1, lon1, lat2, lon2) {
 
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
-  return Number((EARTH_RADIUS_KM * c).toFixed(2));
+  // Keep full precision for range validation and tariff selection.
+  // Round only in the presentation layer.
+  return EARTH_RADIUS_KM * c;
 }
 
 module.exports = {
