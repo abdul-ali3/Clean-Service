@@ -53,3 +53,25 @@ example
 /backend/backups/
 /backend/*.log
 /.gitignore.backup-before-render
+# Local backups and temporary files
+*.backup*
+*.log
+/backup/
+/backups/
+/backups-api-*/
+/work/
+
+# Local AI/editor configuration
+/.claude/
+/.opencode/
+
+# Backend diagnostic scripts
+/backend/cek-*.js
+/backend/check-*.js
+/backend/createStaff.js
+/backend/tambah-kolom-ruangan.js
+
+# Local-only project files
+/CLEANService_DATABASE_SCHEMA.txt
+/backend/app.json
+/backend/check-users-columns.cjs
