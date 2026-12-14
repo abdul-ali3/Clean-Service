@@ -603,6 +603,9 @@ export default function StaffOrders() {
     const houseValidation = validateHouseBooking({
       serviceId: booking.service_id,
       bedroomCount: booking.bedroom_count,
+      roomCount: booking.room_count,
+      bathroomCount: booking.bathroom_count,
+      kitchenCount: booking.kitchen_count,
       latitude: booking.latitude,
       longitude: booking.longitude,
     });
@@ -613,13 +616,12 @@ export default function StaffOrders() {
       booking.requires_staff_confirmation === true &&
       booking.staff_confirmation_status === 'pending';
     const travelApproved =
-      isHouseService
-        ? houseValidation.canProcess
-        : booking.requires_staff_confirmation !== true ||
-          booking.staff_confirmation_status === 'approved';
-    const displayedTravelDistance = isHouseService
-      ? houseValidation.distanceKm
-      : getStoredTravelDistance(booking);
+      houseValidation.canProcess && (
+        isHouseService ||
+        booking.requires_staff_confirmation !== true ||
+        booking.staff_confirmation_status === 'approved'
+      );
+    const displayedTravelDistance = houseValidation.distanceKm;
     const quoteUnresolved = booking.manual_quote_status === 'pending' || booking.manual_quote_status === 'offered';
     const paymentUnpaid = booking.payment_status === 'unpaid';
     const isCashPayment = booking.payment_method === 'cash';
@@ -823,6 +825,11 @@ export default function StaffOrders() {
             </Text>
           </View>
         ) : null}
+        {houseValidation.locationMessage ? (
+          <View style={styles.actionNotice}>
+            <Text style={styles.actionNoticeText}>{houseValidation.locationMessage}</Text>
+          </View>
+        ) : null}
         {!quoteUnresolved ? <View style={styles.priceRow}>
           <Text style={styles.priceLabel}>Harga layanan</Text>
           <Text style={styles.priceValue}>
@@ -874,7 +881,7 @@ export default function StaffOrders() {
           <View style={styles.actionSection}>
             {quoteUnresolved ? (
               <Text style={styles.waitingText}>{houseValidationMessage || 'Penawaran lama tidak dapat dilanjutkan. Tolak pesanan lama ini.'}</Text>
-            ) : isHouseService && !houseValidation.canProcess ? (
+            ) : !houseValidation.canProcess ? (
               <Text style={styles.waitingText}>{houseValidationMessage}</Text>
             ) : travelApproved ? (
               <TouchableOpacity
@@ -965,7 +972,7 @@ export default function StaffOrders() {
 
         {booking.status === 'accepted' && (
           <View style={styles.actionSection}>
-            {isHouseService && !houseValidation.canProcess ? (
+            {!houseValidation.canProcess ? (
               <Text style={styles.waitingText}>{houseValidationMessage}</Text>
             ) : (
             <TouchableOpacity
@@ -995,7 +1002,7 @@ export default function StaffOrders() {
 
         {booking.status === 'in_progress' && (
           <View style={styles.actionSection}>
-            {isHouseService && !houseValidation.canProcess ? (
+            {!houseValidation.canProcess ? (
               <Text style={styles.waitingText}>{houseValidationMessage}</Text>
             ) : (
             <TouchableOpacity
@@ -1032,7 +1039,7 @@ export default function StaffOrders() {
         {booking.status === 'completed' &&
           paymentUnpaid &&
           isCashPayment &&
-          (!isHouseService || houseValidation.canProcess) && (
+          houseValidation.canProcess && (
             <View style={styles.actionSection}>
               <View style={styles.actionNotice}>
                 <Ionicons

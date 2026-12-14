@@ -12,6 +12,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -26,6 +27,8 @@ type ServiceItem = {
   price: number | string;
   duration_minutes: number;
   is_active: boolean;
+  uses_unit_count?: boolean;
+  unit_label?: string | null;
 };
 
 type ServicesResponse = {
@@ -39,9 +42,18 @@ type ServiceForm = {
   description: string;
   price: string;
   duration: string;
+  usesUnitCount: boolean;
+  unitLabel: string;
 };
 
-const EMPTY_FORM: ServiceForm = { name: '', description: '', price: '', duration: '' };
+const EMPTY_FORM: ServiceForm = {
+  name: '',
+  description: '',
+  price: '',
+  duration: '',
+  usesUnitCount: false,
+  unitLabel: '',
+};
 const FILTERS = [
   { label: 'Semua', value: 'all' },
   { label: 'Aktif', value: 'active' },
@@ -124,6 +136,8 @@ export default function StaffServicesScreen() {
       description: service.description ?? '',
       price: String(service.price),
       duration: String(service.duration_minutes),
+      usesUnitCount: service.uses_unit_count === true,
+      unitLabel: service.unit_label ?? '',
     });
     setFormVisible(true);
   };
@@ -141,6 +155,15 @@ export default function StaffServicesScreen() {
     }
     if (!Number.isSafeInteger(duration) || duration <= 0) {
       Alert.alert('Durasi tidak valid', 'Masukkan durasi dalam menit, berupa bilangan bulat lebih dari nol.');
+      return;
+    }
+    const unitLabel = form.unitLabel.trim();
+    if (form.usesUnitCount && !unitLabel) {
+      Alert.alert('Label unit wajib diisi', 'Masukkan label seperti ruangan, kursi, atau area.');
+      return;
+    }
+    if (form.usesUnitCount && unitLabel.length > 50) {
+      Alert.alert('Label unit terlalu panjang', 'Label unit maksimal 50 karakter.');
       return;
     }
 
@@ -161,6 +184,8 @@ export default function StaffServicesScreen() {
             description: form.description.trim() || null,
             price,
             duration_minutes: duration,
+            uses_unit_count: form.usesUnitCount,
+            unit_label: form.usesUnitCount ? unitLabel : null,
           }),
         },
       );
@@ -349,6 +374,36 @@ export default function StaffServicesScreen() {
               <TextInput style={styles.input} value={form.price} onChangeText={(price) => setForm((current) => ({ ...current, price: price.replace(/[^0-9.]/g, '') }))} keyboardType="decimal-pad" placeholder="Contoh: 150000" />
               <Text style={styles.inputLabel}>Durasi (menit) *</Text>
               <TextInput style={styles.input} value={form.duration} onChangeText={(duration) => setForm((current) => ({ ...current, duration: duration.replace(/[^0-9]/g, '') }))} keyboardType="number-pad" placeholder="Contoh: 120" />
+              <View style={styles.unitConfigRow}>
+                <View style={styles.unitConfigCopy}>
+                  <Text style={styles.unitConfigTitle}>Gunakan jumlah unit</Text>
+                  <Text style={styles.unitConfigDescription}>
+                    Harga dan durasi dasar akan dikalikan dengan jumlah unit Customer.
+                  </Text>
+                </View>
+                <Switch
+                  value={form.usesUnitCount}
+                  onValueChange={(usesUnitCount) => setForm((current) => ({ ...current, usesUnitCount }))}
+                  trackColor={{ false: '#9AA39D', true: '#16865C' }}
+                  thumbColor="#FFFFFF"
+                  accessibilityLabel="Gunakan jumlah unit"
+                  accessibilityState={{ checked: form.usesUnitCount }}
+                />
+              </View>
+              {form.usesUnitCount ? (
+                <>
+                  <Text style={styles.inputLabel}>Label unit *</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={form.unitLabel}
+                    onChangeText={(unitLabel) => setForm((current) => ({ ...current, unitLabel }))}
+                    maxLength={50}
+                    placeholder="Contoh: ruangan, kursi, area"
+                    accessibilityLabel="Label unit"
+                  />
+                  <Text style={styles.unitConfigDescription}>Maksimal 50 karakter.</Text>
+                </>
+              ) : null}
               <TouchableOpacity style={[styles.saveButton, isSaving && styles.disabledButton]} onPress={() => void saveService()} disabled={isSaving}>
                 {isSaving ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.saveButtonText}>{editingService ? 'Simpan Perubahan' : 'Tambah Paket'}</Text>}
               </TouchableOpacity>
@@ -409,6 +464,10 @@ const styles = StyleSheet.create({
   inputLabel: { color: '#26332B', fontWeight: '800', marginTop: 10, marginBottom: 6 },
   input: { borderWidth: 1, borderColor: '#17231D', borderRadius: 6, backgroundColor: '#FFFFFF', paddingHorizontal: 12, paddingVertical: 10, color: '#17231D' },
   multilineInput: { minHeight: 82, textAlignVertical: 'top' },
+  unitConfigRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 16, padding: 12, borderWidth: 1, borderColor: NEO.ink, borderRadius: 6, backgroundColor: '#FFFFFF' },
+  unitConfigCopy: { flex: 1, gap: 4 },
+  unitConfigTitle: { color: '#17231D', fontWeight: '800' },
+  unitConfigDescription: { color: '#5D6A62', fontSize: 12, lineHeight: 17 },
   saveButton: { backgroundColor: '#69b0d6', borderWidth: 1, borderColor: NEO.ink, borderRadius: 6, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, marginTop: 18, ...NEO.cardShadow },
   disabledButton: { opacity: 0.6 },
   saveButtonText: { color: NEO.ink, fontWeight: '900' },

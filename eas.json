@@ -5,7 +5,7 @@
       "developmentClient": true,
       "distribution": "internal",
       "channel": "development",
-      "env": { "EXPO_PUBLIC_API_URL": "https://clean-service-render-6xmb.vercel.app" }
+      "env": { "EXPO_PUBLIC_API_URL": "http://192.168.1.2:3000" }
     },
     "preview": {
       "distribution": "internal",

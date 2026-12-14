@@ -4,10 +4,31 @@ const authenticateToken = require('../middleware/authMiddleware');
 const authorizeRole = require('../middleware/authorizeRole');
 const BOOKING_CONFIG = require('../config/bookingConfig');
 const { calculateManualHouseQuoteEstimate } = require('../config/housePricing');
+const { calculateTravelCost } = require('../config/calculateTravelCost');
 const { generateTimeSlots, filterAvailableSlots, getExistingBookings } = require('../utils/scheduleHelper');
 const { createNotification, notifyAllStaff } = require('../utils/notificationHelper');
 
 const router = express.Router();
+
+function getTravelLimitError(booking) {
+  if (
+    booking.latitude === null || booking.latitude === undefined || booking.latitude === '' ||
+    booking.longitude === null || booking.longitude === undefined || booking.longitude === '' ||
+    (typeof booking.latitude === 'string' && booking.latitude.trim() === '') ||
+    (typeof booking.longitude === 'string' && booking.longitude.trim() === '')
+  ) {
+    return 'Booking ditolak. Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.';
+  }
+
+  try {
+    calculateTravelCost(Number(booking.latitude), Number(booking.longitude));
+    return null;
+  } catch (error) {
+    return error.code === 'OUT_OF_SERVICE_RANGE'
+      ? 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
+      : 'Booking ditolak. Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.';
+  }
+}
 
 function todayMakassar() {
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -25,7 +46,7 @@ router.get('/:id/manual-quote-estimate', authenticateToken, authorizeRole('staff
 
   try {
     const result = await pool.query(
-      `SELECT b.id, b.service_id, b.bedroom_count, b.status,
+      `SELECT b.id, b.service_id, b.bedroom_count, b.latitude, b.longitude, b.status,
               b.manual_quote_status, p.payment_status
        FROM bookings b LEFT JOIN payments p ON p.booking_id = b.id
        WHERE b.id = $1`,
@@ -37,14 +58,20 @@ router.get('/:id/manual-quote-estimate', authenticateToken, authorizeRole('staff
 
     const booking = result.rows[0];
     const bedroomCount = Number(booking.bedroom_count);
-    if (Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID && bedroomCount > 10) {
-      return res.status(400).json({ status: 'error', message: 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.' });
-    }
     if (
       Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID &&
-      (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1)
+      (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1 || bedroomCount > 10)
     ) {
-      return res.status(400).json({ status: 'error', message: 'Jumlah kamar tidur pada pesanan tidak valid.' });
+      return res.status(400).json({
+        status: 'error',
+        message: bedroomCount > 10
+          ? 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
+          : 'Jumlah kamar tidur pada pesanan tidak valid.',
+      });
+    }
+    const travelError = getTravelLimitError(booking);
+    if (travelError) {
+      return res.status(400).json({ status: 'error', message: travelError });
     }
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
@@ -103,7 +130,7 @@ router.post('/:id/manual-quote', authenticateToken, authorizeRole('staff'), asyn
   try {
     await client.query('BEGIN');
     const current = await client.query(
-      `SELECT b.id, b.customer_id, b.service_id, b.bedroom_count, b.status,
+      `SELECT b.id, b.customer_id, b.service_id, b.bedroom_count, b.latitude, b.longitude, b.status,
               b.manual_quote_status, p.payment_status
        FROM bookings b LEFT JOIN payments p ON p.booking_id = b.id
        WHERE b.id = $1 FOR UPDATE OF b`,
@@ -114,17 +141,23 @@ router.post('/:id/manual-quote', authenticateToken, authorizeRole('staff'), asyn
       return res.status(404).json({ status: 'error', message: 'Pemesanan tidak ditemukan.' });
     }
     const booking = current.rows[0];
-    if (Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID && Number(booking.bedroom_count) > 10) {
-      await client.query('ROLLBACK');
-      return res.status(400).json({ status: 'error', message: 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.' });
-    }
     const bedroomCount = Number(booking.bedroom_count);
     if (
       Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID &&
-      (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1)
+      (!Number.isSafeInteger(bedroomCount) || bedroomCount < 1 || bedroomCount > 10)
     ) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ status: 'error', message: 'Jumlah kamar tidur pada pesanan tidak valid.' });
+      return res.status(400).json({
+        status: 'error',
+        message: bedroomCount > 10
+          ? 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
+          : 'Jumlah kamar tidur pada pesanan tidak valid.',
+      });
+    }
+    const travelError = getTravelLimitError(booking);
+    if (travelError) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ status: 'error', message: travelError });
     }
     if (
       booking.status !== 'pending' || booking.payment_status !== 'unpaid' ||
@@ -213,6 +246,12 @@ router.patch('/my-bookings/:id/manual-quote-response', authenticateToken, author
         data: { bookingId, screen: 'staff-bookings' },
       });
       return res.status(200).json({ status: 'success', message: 'Penawaran ditolak dan permintaan rumah ditutup.', data: rejected.rows[0] });
+    }
+
+    const travelError = getTravelLimitError(booking);
+    if (travelError) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ status: 'error', message: travelError });
     }
 
     const bedroomCount = Number(booking.bedroom_count);

@@ -6,7 +6,14 @@ import * as SecureStore from 'expo-secure-store';
 import LocationMap from '../../components/LocationMap';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import API_URL, { ApiError, apiRequest, getProfileImageUrl } from '../../services/api';
-import { validateHouseBooking } from '../../services/houseBookingValidation';
+import {
+  getGenericUnitValidationError,
+  getServiceUnitValidationError,
+  getValidatedServiceDistanceKm,
+  isServiceDistanceOverLimit,
+  SERVICE_DISTANCE_LIMIT_MESSAGE,
+  validateHouseBooking,
+} from '../../services/houseBookingValidation';
 import { Image } from 'expo-image';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -44,6 +51,10 @@ type BookingDetail = {
   room_count: number | null;
   bathroom_count: number | null;
   kitchen_count: number | null;
+  unit_count: number | null;
+  unit_price_snapshot: string | number | null;
+  unit_duration_snapshot: number | null;
+  unit_label_snapshot: string | null;
   bedroom_count: number | null;
   house_size: string | null;
   duration_minutes: number | null;
@@ -70,6 +81,13 @@ type BookingResponse = {
 
 function formatRupiah(value: string | number | null) {
   return `Rp${Number(value ?? 0).toLocaleString('id-ID')}`;
+}
+
+function hasValidNumericSnapshot(value: string | number | null | undefined) {
+  return value !== null &&
+    value !== undefined &&
+    !(typeof value === 'string' && value.trim() === '') &&
+    Number.isFinite(Number(value));
 }
 
 function formatDate(value: string) {
@@ -218,6 +236,7 @@ export default function DetailOrderScreen() {
   const [editRoomCount, setEditRoomCount] = useState('');
   const [editBathroomCount, setEditBathroomCount] = useState('');
   const [editKitchenCount, setEditKitchenCount] = useState('');
+  const [editUnitCount, setEditUnitCount] = useState('');
   const [editBedroomCount, setEditBedroomCount] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editLatitude, setEditLatitude] = useState<number | null>(null);
@@ -232,21 +251,22 @@ export default function DetailOrderScreen() {
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const isHouseService = Number(booking?.service_id) === 4;
-  const houseRestrictionApplies =
-    isHouseService &&
+  const bookingCanProgress =
     ['pending', 'accepted', 'in_progress'].includes(booking?.status ?? '');
+  const houseRestrictionApplies = isHouseService && bookingCanProgress;
   const houseValidation = validateHouseBooking({
     serviceId: booking?.service_id,
     bedroomCount: booking?.bedroom_count,
+    roomCount: booking?.room_count,
+    bathroomCount: booking?.bathroom_count,
+    kitchenCount: booking?.kitchen_count,
     latitude: booking?.latitude,
     longitude: booking?.longitude,
   });
   const isManualQuoteUnresolved =
     booking?.manual_quote_status === 'pending' || booking?.manual_quote_status === 'offered';
-  const isTravelApprovalUnresolved =
-    isHouseService
-      ? houseRestrictionApplies && houseValidation.locationMessage !== null
-      : booking?.requires_staff_confirmation === true && booking.staff_confirmation_status !== 'approved';
+  const travelRestrictionApplies = bookingCanProgress && houseValidation.locationMessage !== null;
+  const isTravelApprovalUnresolved = travelRestrictionApplies;
   const houseValidationMessage = houseRestrictionApplies
     ? houseValidation.messages.join(' ')
     : '';
@@ -260,11 +280,10 @@ export default function DetailOrderScreen() {
     (typeof storedTravelDistance === 'string' && storedTravelDistance.trim() === '')
       ? null
       : Number(storedTravelDistance);
-  const displayedTravelDistance = isHouseService
-    ? houseValidation.distanceKm
-    : parsedStoredTravelDistance !== null && Number.isFinite(parsedStoredTravelDistance)
-      ? parsedStoredTravelDistance
-      : null;
+  const displayedTravelDistance = houseValidation.distanceKm;
+  const editDistanceKm = getValidatedServiceDistanceKm(editLatitude, editLongitude);
+  const isEditDistanceRejected = isServiceDistanceOverLimit(editDistanceKm);
+  const isEditLocationInvalid = editDistanceKm === null || isEditDistanceRejected;
 
   const isEditBedroomCountInvalid =
     Number(booking?.service_id) === 4 &&
@@ -272,15 +291,36 @@ export default function DetailOrderScreen() {
       !Number.isInteger(Number(editBedroomCount)) ||
       Number(editBedroomCount) < 1 ||
       Number(editBedroomCount) > 10);
+  const editServiceId = Number(booking?.service_id);
+  const editServiceUnitValue = editServiceId === 1
+    ? editRoomCount
+    : editServiceId === 2
+      ? editBathroomCount
+      : editServiceId === 3
+        ? editKitchenCount
+        : null;
+  const editServiceUnitValidationMessage = getServiceUnitValidationError(
+    editServiceId,
+    editServiceUnitValue,
+  );
+  const isEditServiceUnitInvalid = editServiceUnitValidationMessage !== null;
+  const isGenericUnitBooking =
+    editServiceId >= 5 &&
+    booking?.unit_count !== null &&
+    booking?.unit_count !== undefined;
+  const editGenericUnitValidationMessage = isGenericUnitBooking
+    ? getGenericUnitValidationError(editUnitCount)
+    : null;
 
   const isEditQuantityInvalid =
     Number(booking?.service_id) === 1
-      ? !/^[1-9]\d*$/.test(editRoomCount.trim())
+      ? isEditServiceUnitInvalid
       : Number(booking?.service_id) === 2
-        ? !/^[1-9]\d*$/.test(editBathroomCount.trim())
+        ? isEditServiceUnitInvalid
         : Number(booking?.service_id) === 3
-          ? !/^[1-9]\d*$/.test(editKitchenCount.trim())
-          : isEditBedroomCountInvalid;
+          ? isEditServiceUnitInvalid
+          : isEditBedroomCountInvalid ||
+            (isGenericUnitBooking && editGenericUnitValidationMessage !== null);
 
   useEffect(() => {
     if (isEditing) {
@@ -459,7 +499,10 @@ export default function DetailOrderScreen() {
     bedroomCountOverride?: string,
     roomCountOverride?: string,
     bathroomCountOverride?: string,
-    kitchenCountOverride?: string
+    kitchenCountOverride?: string,
+    latitudeOverride?: number | null,
+    longitudeOverride?: number | null,
+    unitCountOverride?: string
   ) => {
     if (!booking) return;
 
@@ -470,6 +513,9 @@ export default function DetailOrderScreen() {
     const selectedRoomCount = roomCountOverride ?? editRoomCount;
     const selectedBathroomCount = bathroomCountOverride ?? editBathroomCount;
     const selectedKitchenCount = kitchenCountOverride ?? editKitchenCount;
+    const selectedUnitCount = unitCountOverride ?? editUnitCount;
+    const selectedLatitude = latitudeOverride === undefined ? editLatitude : latitudeOverride;
+    const selectedLongitude = longitudeOverride === undefined ? editLongitude : longitudeOverride;
 
     const clearEditAvailability = (message: string) => {
       setAvailableEditSlots([]);
@@ -480,6 +526,16 @@ export default function DetailOrderScreen() {
       setIsLoadingEditSlots(false);
       setEditAvailabilityMessage(message);
     };
+
+    const selectedDistanceKm = getValidatedServiceDistanceKm(selectedLatitude, selectedLongitude);
+    if (isServiceDistanceOverLimit(selectedDistanceKm)) {
+      clearEditAvailability(SERVICE_DISTANCE_LIMIT_MESSAGE);
+      return;
+    }
+    if (selectedLatitude === null || selectedLongitude === null || selectedDistanceKm === null) {
+      clearEditAvailability('Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.');
+      return;
+    }
 
     if (!date) {
       clearEditAvailability('Silakan pilih tanggal pemesanan.');
@@ -501,18 +557,18 @@ export default function DetailOrderScreen() {
       Number.isInteger(Number(value)) &&
       Number(value) >= 1;
 
-    if (serviceId === 1 && !isPositiveInteger(selectedRoomCount)) {
-      clearEditAvailability('Jumlah kamar wajib diisi minimal 1.');
+    if (serviceId === 1 && getServiceUnitValidationError(serviceId, selectedRoomCount)) {
+      clearEditAvailability(getServiceUnitValidationError(serviceId, selectedRoomCount) || 'Jumlah kamar tidak valid.');
       return;
     }
 
-    if (serviceId === 2 && !isPositiveInteger(selectedBathroomCount)) {
-      clearEditAvailability('Jumlah kamar mandi wajib diisi minimal 1.');
+    if (serviceId === 2 && getServiceUnitValidationError(serviceId, selectedBathroomCount)) {
+      clearEditAvailability(getServiceUnitValidationError(serviceId, selectedBathroomCount) || 'Jumlah kamar mandi tidak valid.');
       return;
     }
 
-    if (serviceId === 3 && !isPositiveInteger(selectedKitchenCount)) {
-      clearEditAvailability('Jumlah dapur wajib diisi minimal 1.');
+    if (serviceId === 3 && getServiceUnitValidationError(serviceId, selectedKitchenCount)) {
+      clearEditAvailability(getServiceUnitValidationError(serviceId, selectedKitchenCount) || 'Jumlah dapur tidak valid.');
       return;
     }
 
@@ -524,6 +580,16 @@ export default function DetailOrderScreen() {
       clearEditAvailability(Number(selectedBedroomCount) > 10
         ? 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.'
         : 'Jumlah kamar tidur harus bilangan bulat antara 1 sampai 10.');
+      return;
+    }
+
+    if (
+      isGenericUnitBooking &&
+      getGenericUnitValidationError(selectedUnitCount)
+    ) {
+      clearEditAvailability(
+        getGenericUnitValidationError(selectedUnitCount) || 'Jumlah unit tidak valid.',
+      );
       return;
     }
 
@@ -561,9 +627,17 @@ export default function DetailOrderScreen() {
         query.push(`bedroom_count=${encodeURIComponent(selectedBedroomCount)}`);
       }
 
-      const originalDate = booking.booking_date.slice(0, 10);
+      if (isGenericUnitBooking) {
+        query.push(`unit_count=${encodeURIComponent(String(Number(selectedUnitCount)))}`);
+      }
 
-      if (date === originalDate) {
+      query.push(
+        `latitude=${encodeURIComponent(String(selectedLatitude))}`,
+        `longitude=${encodeURIComponent(String(selectedLongitude))}`,
+      );
+
+      const originalDate = booking.booking_date.slice(0, 10);
+      if (serviceId >= 5 || date === originalDate) {
         query.push(
           `exclude_booking_id=${encodeURIComponent(String(booking.id))}`
         );
@@ -581,6 +655,10 @@ export default function DetailOrderScreen() {
           room_count?: number | null;
           bathroom_count?: number | null;
           kitchen_count?: number | null;
+          unit_count?: number | null;
+          unit_price_snapshot?: number | string | null;
+          unit_duration_snapshot?: number | null;
+          unit_label_snapshot?: string | null;
         };
       }>(
         `/api/bookings/availability?${query.join('&')}`,
@@ -657,6 +735,9 @@ export default function DetailOrderScreen() {
     setEditRoomCount(booking.room_count === null ? '' : String(booking.room_count));
     setEditBathroomCount(booking.bathroom_count === null ? '' : String(booking.bathroom_count));
     setEditKitchenCount(booking.kitchen_count === null ? '' : String(booking.kitchen_count));
+    setEditUnitCount(
+      booking.unit_count === null ? '' : String(booking.unit_count),
+    );
     setEditNotes(booking.notes ?? '');
     setEditLatitude(
       booking.latitude === null ? null : Number(booking.latitude)
@@ -677,7 +758,10 @@ export default function DetailOrderScreen() {
       booking.bedroom_count === null ? '' : String(booking.bedroom_count),
       booking.room_count === null ? '' : String(booking.room_count),
       booking.bathroom_count === null ? '' : String(booking.bathroom_count),
-      booking.kitchen_count === null ? '' : String(booking.kitchen_count)
+      booking.kitchen_count === null ? '' : String(booking.kitchen_count),
+      booking.latitude === null ? null : Number(booking.latitude),
+      booking.longitude === null ? null : Number(booking.longitude),
+      booking.unit_count === null ? '' : String(booking.unit_count),
     );
   };
   const cancelEditing = () => {
@@ -728,6 +812,16 @@ export default function DetailOrderScreen() {
       return;
     }
 
+    const selectedEditDistanceKm = getValidatedServiceDistanceKm(editLatitude, editLongitude);
+    if (selectedEditDistanceKm === null) {
+      Alert.alert('Lokasi tidak valid', 'Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.');
+      return;
+    }
+    if (isServiceDistanceOverLimit(selectedEditDistanceKm)) {
+      Alert.alert('Booking ditolak', SERVICE_DISTANCE_LIMIT_MESSAGE);
+      return;
+    }
+
     try {
       setIsSavingEdit(true);
 
@@ -767,6 +861,9 @@ export default function DetailOrderScreen() {
               : {}),
             ...(Number(booking.service_id) === 4
               ? { bedroom_count: Number(editBedroomCount) }
+              : {}),
+            ...(isGenericUnitBooking
+              ? { unit_count: Number(editUnitCount) }
               : {}),
           }),
         },
@@ -1011,6 +1108,36 @@ export default function DetailOrderScreen() {
               />
             ) : null}
 
+            {isGenericUnitBooking && booking.unit_label_snapshot?.trim() ? (
+              <DetailRow
+                label="Label unit"
+                value={booking.unit_label_snapshot.trim()}
+              />
+            ) : null}
+            {isGenericUnitBooking ? (
+              <DetailRow
+                label={booking.unit_label_snapshot?.trim()
+                  ? `Jumlah ${booking.unit_label_snapshot.trim()}`
+                  : 'Jumlah unit'}
+                value={String(booking.unit_count)}
+              />
+            ) : null}
+            {isGenericUnitBooking && hasValidNumericSnapshot(booking.unit_price_snapshot) ? (
+              <DetailRow
+                label="Harga per unit"
+                value={formatRupiah(booking.unit_price_snapshot)}
+              />
+            ) : null}
+            {isGenericUnitBooking &&
+            booking.unit_duration_snapshot !== null &&
+            Number.isSafeInteger(Number(booking.unit_duration_snapshot)) &&
+            Number(booking.unit_duration_snapshot) > 0 ? (
+              <DetailRow
+                label="Durasi per unit"
+                value={`${booking.unit_duration_snapshot} menit`}
+              />
+            ) : null}
+
             {booking.house_size ? (
               <DetailRow
                 label="Ukuran rumah"
@@ -1055,18 +1182,14 @@ export default function DetailOrderScreen() {
             <Text style={styles.subSectionTitle}>Biaya Perjalanan</Text>
             <DetailRow
               label="Jarak"
-              value={isHouseService
-                ? displayedTravelDistance === null
-                  ? 'Lokasi tidak dapat diverifikasi'
-                  : `${displayedTravelDistance.toFixed(2)} km`
-                : displayedTravelDistance === null
-                  ? 'Jarak tidak dapat diverifikasi'
-                  : `${displayedTravelDistance.toFixed(2)} km`}
+              value={displayedTravelDistance === null
+                ? 'Jarak tidak dapat diverifikasi'
+                : `${displayedTravelDistance.toFixed(2)} km`}
             />
             <DetailRow
               label="Biaya perjalanan"
-              value={houseRestrictionApplies && houseValidation.locationMessage
-                ? houseValidation.locationMessage
+              value={travelRestrictionApplies
+                ? houseValidation.locationMessage || SERVICE_DISTANCE_LIMIT_MESSAGE
                 : isTravelApprovalUnresolved
                   ? 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
                   : formatRupiah(booking.travel_fee)}
@@ -1114,8 +1237,8 @@ export default function DetailOrderScreen() {
             />
             <DetailRow
               label="Biaya perjalanan"
-              value={houseRestrictionApplies && houseValidation.locationMessage
-                ? houseValidation.locationMessage
+              value={travelRestrictionApplies
+                ? houseValidation.locationMessage || SERVICE_DISTANCE_LIMIT_MESSAGE
                 : isTravelApprovalUnresolved
                   ? 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.'
                   : formatRupiah(booking.travel_fee)}
@@ -1124,8 +1247,10 @@ export default function DetailOrderScreen() {
             <View style={styles.totalRow}>
               <Text style={styles.totalLabel}>Total Pembayaran</Text>
               <Text style={styles.totalValue}>
-                {houseRestrictionApplies && houseValidation.messages.length > 0
-                  ? houseValidation.messages.join(' ')
+                {travelRestrictionApplies
+                  ? houseValidation.locationMessage || SERVICE_DISTANCE_LIMIT_MESSAGE
+                  : houseRestrictionApplies && houseValidation.messages.length > 0
+                    ? houseValidation.messages.join(' ')
                   : isManualQuoteUnresolved
                     ? legacyQuoteBlockMessage
                     : isTravelApprovalUnresolved
@@ -1223,8 +1348,18 @@ export default function DetailOrderScreen() {
                 onLocationChange={(nextLatitude, nextLongitude) => {
                   setEditLatitude(nextLatitude);
                   setEditLongitude(nextLongitude);
+                  setAvailableEditSlots([]);
+                  setEditTime('');
+                  void loadEditSlots(editDate, false, undefined, undefined, undefined, undefined, nextLatitude, nextLongitude);
                 }}
               />
+              {isEditLocationInvalid ? (
+                <Text style={styles.errorText}>
+                  {isEditDistanceRejected
+                    ? SERVICE_DISTANCE_LIMIT_MESSAGE
+                    : 'Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.'}
+                </Text>
+              ) : null}
 
               {Number(booking.service_id) === 1 ? (
                 <>
@@ -1232,7 +1367,7 @@ export default function DetailOrderScreen() {
                   <TextInput
                     value={editRoomCount}
                     onChangeText={(value) => {
-                      const nextValue = value.replace(/[^0-9]/g, '');
+                      const nextValue = value;
                       setEditRoomCount(nextValue);
                       setShowEditDatePicker(false);
                       setEditTime('');
@@ -1243,6 +1378,9 @@ export default function DetailOrderScreen() {
                     editable={!isManualQuoteUnresolved}
                     style={[styles.editInput, { marginBottom: 8 }]}
                   />
+                  {editServiceUnitValidationMessage ? (
+                    <Text style={styles.errorText}>{editServiceUnitValidationMessage}</Text>
+                  ) : null}
                   <Text style={styles.editHelperText}>
                     Jumlah kamar menentukan harga dan durasi pembersihan.
                   </Text>
@@ -1255,7 +1393,7 @@ export default function DetailOrderScreen() {
                   <TextInput
                     value={editBathroomCount}
                     onChangeText={(value) => {
-                      const nextValue = value.replace(/[^0-9]/g, '');
+                      const nextValue = value;
                       setEditBathroomCount(nextValue);
                       setShowEditDatePicker(false);
                       setEditTime('');
@@ -1265,6 +1403,9 @@ export default function DetailOrderScreen() {
                     keyboardType="number-pad"
                     style={[styles.editInput, { marginBottom: 8 }]}
                   />
+                  {editServiceUnitValidationMessage ? (
+                    <Text style={styles.errorText}>{editServiceUnitValidationMessage}</Text>
+                  ) : null}
                   <Text style={styles.editHelperText}>
                     Jumlah kamar mandi menentukan harga dan durasi pembersihan.
                   </Text>
@@ -1277,7 +1418,7 @@ export default function DetailOrderScreen() {
                   <TextInput
                     value={editKitchenCount}
                     onChangeText={(value) => {
-                      const nextValue = value.replace(/[^0-9]/g, '');
+                      const nextValue = value;
                       setEditKitchenCount(nextValue);
                       setShowEditDatePicker(false);
                       setEditTime('');
@@ -1287,6 +1428,9 @@ export default function DetailOrderScreen() {
                     keyboardType="number-pad"
                     style={[styles.editInput, { marginBottom: 8 }]}
                   />
+                  {editServiceUnitValidationMessage ? (
+                    <Text style={styles.errorText}>{editServiceUnitValidationMessage}</Text>
+                  ) : null}
                   <Text style={styles.editHelperText}>
                     Jumlah dapur menentukan harga dan durasi pembersihan.
                   </Text>
@@ -1363,6 +1507,62 @@ export default function DetailOrderScreen() {
                 </>
               ) : null}
 
+              {isGenericUnitBooking ? (
+                <>
+                  <Text style={styles.editLabel}>
+                    {booking.unit_label_snapshot?.trim()
+                      ? `Jumlah ${booking.unit_label_snapshot.trim()}`
+                      : 'Jumlah unit'}
+                  </Text>
+                  <TextInput
+                    value={editUnitCount}
+                    onChangeText={(value) => {
+                      setEditUnitCount(value);
+                      setShowEditDatePicker(false);
+                      setEditTime('');
+                      setAvailableEditSlots([]);
+                      setEditServicePrice(null);
+                      setEditDurationMinutes(null);
+                      void loadEditSlots(
+                        editDate,
+                        false,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        undefined,
+                        value,
+                      );
+                    }}
+                    placeholder="Masukkan jumlah unit"
+                    keyboardType="number-pad"
+                    maxLength={20}
+                    style={[styles.editInput, { marginBottom: 8 }]}
+                  />
+                  {editGenericUnitValidationMessage ? (
+                    <Text style={styles.errorText}>
+                      {editGenericUnitValidationMessage}
+                    </Text>
+                  ) : null}
+                </>
+              ) : null}
+
+              {isGenericUnitBooking &&
+              !isEditQuantityInvalid &&
+              editServicePrice !== null &&
+              editDurationMinutes !== null ? (
+                <View style={styles.editEstimateCard}>
+                  <Text style={styles.editEstimateTitle}>Estimasi Pembersihan</Text>
+                  <Text style={styles.editHelperText}>
+                    Harga Layanan: {formatRupiah(editServicePrice)}
+                  </Text>
+                  <Text style={styles.editHelperText}>
+                    Durasi: {editDurationMinutes} menit
+                  </Text>
+                </View>
+              ) : null}
+
               <Text style={styles.editLabel}>Tanggal Pembersihan</Text>
               <TouchableOpacity
                 onPress={() => setShowEditDatePicker(true)}
@@ -1399,7 +1599,7 @@ export default function DetailOrderScreen() {
                 <ActivityIndicator size="small" color="#16865C" />
               ) : (
                 <View style={styles.editSlotsContainer}>
-                  {availableEditSlots.map((slot) => {
+                  {(isEditDistanceRejected || isEditQuantityInvalid ? [] : availableEditSlots).map((slot) => {
                     const slotLabel = slot.slice(0, 5);
                     const selected = editTime === slotLabel;
 
@@ -1427,7 +1627,9 @@ export default function DetailOrderScreen() {
                 </View>
               )}
 
-              {!isEditQuantityInvalid && editAvailabilityMessage ? (
+              {isEditDistanceRejected ? (
+                <Text style={styles.editHelperText}>{SERVICE_DISTANCE_LIMIT_MESSAGE}</Text>
+              ) : !isEditQuantityInvalid && editAvailabilityMessage ? (
                 <Text style={styles.editMessage}>{editAvailabilityMessage}</Text>
               ) : null}
 
@@ -1443,10 +1645,10 @@ export default function DetailOrderScreen() {
 
               <TouchableOpacity
                 onPress={saveEditing}
-                disabled={isSavingEdit || isLoadingEditSlots || isEditQuantityInvalid}
+                disabled={isSavingEdit || isLoadingEditSlots || isEditQuantityInvalid || isEditLocationInvalid}
                 style={[
                   styles.editSaveButton,
-                  (isSavingEdit || isLoadingEditSlots || isEditQuantityInvalid) &&
+                  (isSavingEdit || isLoadingEditSlots || isEditQuantityInvalid || isEditLocationInvalid) &&
                     styles.editSaveButtonDisabled,
                 ]}
               >
@@ -1779,7 +1981,7 @@ const styles = StyleSheet.create({
   staffAvatar: {
     width: 52,
     height: 52,
-    borderRadius: 4,
+    borderRadius: 46,
     backgroundColor: NEO.green,
     borderWidth: 1,
     borderColor: NEO.ink,
@@ -1947,6 +2149,17 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     borderBottomWidth: 2,
     borderBottomColor: NEO.ink,
+  },
+  editEstimateCard: {
+    backgroundColor: '#EAF7F0',
+    padding: 12,
+    borderRadius: 6,
+    marginBottom: 16,
+  },
+  editEstimateTitle: {
+    fontWeight: '900',
+    marginBottom: 8,
+    color: '#166534',
   },
   editLabel: {
     fontSize: 11,

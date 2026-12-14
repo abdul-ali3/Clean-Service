@@ -2,6 +2,14 @@
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import API_URL from '../../services/api';
+import {
+  getGenericUnitLabelValidationError,
+  getGenericUnitValidationError,
+  getServiceUnitValidationError,
+  getValidatedServiceDistanceKm,
+  isServiceDistanceOverLimit,
+  SERVICE_DISTANCE_LIMIT_MESSAGE,
+} from '../../services/houseBookingValidation';
 import NEO from '../../components/neo-theme';
 import PageHeader from '../../components/page-header';
 import LocationMap from '../../components/LocationMap';
@@ -26,11 +34,15 @@ export default function BookingScreen() {
     serviceName,
     servicePrice,
     serviceDuration,
+    usesUnitCount: usesUnitCountParam,
+    unitLabel: unitLabelParam,
   } = useLocalSearchParams<{
     serviceId: string;
     serviceName: string;
     servicePrice: string;
     serviceDuration: string;
+    usesUnitCount?: string;
+    unitLabel?: string;
   }>();
 
   const [address, setAddress] = useState('');
@@ -43,6 +55,8 @@ export default function BookingScreen() {
   const [roomCount, setRoomCount] = useState('');
   const [bathroomCount, setBathroomCount] = useState('');
   const [kitchenCount, setKitchenCount] = useState('');
+  const [genericUnitCount, setGenericUnitCount] = useState('');
+  const [hasTouchedGenericUnitCount, setHasTouchedGenericUnitCount] = useState(false);
   const [availableSlots, setAvailableSlots] = useState<string[]>([]);
   const [estimatedServicePrice, setEstimatedServicePrice] = useState<number | null>(null);
   const [estimatedDurationMinutes, setEstimatedDurationMinutes] = useState<number | null>(null);
@@ -60,18 +74,92 @@ export default function BookingScreen() {
   const roomInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const bathroomInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
   const kitchenInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
+  const genericUnitInputRef = useRef<ComponentRef<typeof TextInput> | null>(null);
 
   const isHouseCleaning = Number(serviceId) === 4;
   const isRoomCleaning = Number(serviceId) === 1;
   const isBathroomCleaning = Number(serviceId) === 2;
   const isKitchenCleaning = Number(serviceId) === 3;
+  const usesGenericUnitCount =
+    Number(serviceId) >= 5 && usesUnitCountParam === 'true';
+  const genericUnitLabel = unitLabelParam ?? '';
+  const genericUnitConfigError = usesGenericUnitCount
+    ? getGenericUnitLabelValidationError(genericUnitLabel)
+    : null;
+  const genericUnitValidationError = usesGenericUnitCount
+    ? getGenericUnitValidationError(genericUnitCount)
+    : null;
+  const genericUnitCountValidationMessage =
+    genericUnitConfigError ||
+    errors.genericUnitCount ||
+    (hasTouchedGenericUnitCount ? genericUnitValidationError : null);
   const isHouseBedroomCountOverLimit =
     isHouseCleaning && Number(bedroomCount) > 10;
+  const isHouseBedroomCountInvalid = isHouseCleaning && (
+    !/^[1-9]\d*$/.test(bedroomCount.trim()) || Number(bedroomCount) > 10
+  );
+  const isServiceQuantityInvalid =
+    (isRoomCleaning && Boolean(getServiceUnitValidationError(serviceId, roomCount))) ||
+    (isBathroomCleaning && Boolean(getServiceUnitValidationError(serviceId, bathroomCount))) ||
+    (isKitchenCleaning && Boolean(getServiceUnitValidationError(serviceId, kitchenCount)));
+  const serviceQuantityValidationMessage = isRoomCleaning
+    ? getServiceUnitValidationError(serviceId, roomCount)
+    : isBathroomCleaning
+      ? getServiceUnitValidationError(serviceId, bathroomCount)
+      : isKitchenCleaning
+        ? getServiceUnitValidationError(serviceId, kitchenCount)
+        : null;
+  const serviceQuantityInputError = isRoomCleaning
+    ? errors.roomCount
+    : isBathroomCleaning
+      ? errors.bathroomCount
+      : isKitchenCleaning
+        ? errors.kitchenCount
+        : '';
+  const selectedServiceDistanceKm = getValidatedServiceDistanceKm(latitude, longitude);
+  const isServiceDistanceRejected =
+    isServiceDistanceOverLimit(selectedServiceDistanceKm);
+  const isBookingLocationInvalid =
+    selectedServiceDistanceKm === null || isServiceDistanceRejected;
+  const areBookingSlotsAllowed =
+    !isBookingLocationInvalid &&
+    !isHouseBedroomCountInvalid &&
+    !isServiceQuantityInvalid &&
+    !genericUnitConfigError &&
+    !genericUnitValidationError;
 
   useEffect(() => {
     let isActive = true;
 
     const loadAvailableSlots = async () => {
+      if (isServiceDistanceRejected) {
+        setIsLoadingSlots(false);
+        setAvailableSlots([]);
+        setEstimatedServicePrice(null);
+        setEstimatedDurationMinutes(null);
+        setEstimatedHouseSize(null);
+        setEstimatedTravelDistanceKm(null);
+        setEstimatedTravelFee(null);
+        setRequiresStaffConfirmation(null);
+        setBookingTime('');
+        setAvailabilityMessage(SERVICE_DISTANCE_LIMIT_MESSAGE);
+        return;
+      }
+
+      if (selectedServiceDistanceKm === null) {
+        setIsLoadingSlots(false);
+        setAvailableSlots([]);
+        setEstimatedServicePrice(null);
+        setEstimatedDurationMinutes(null);
+        setEstimatedHouseSize(null);
+        setEstimatedTravelDistanceKm(null);
+        setEstimatedTravelFee(null);
+        setRequiresStaffConfirmation(null);
+        setBookingTime('');
+        setAvailabilityMessage('Pilih koordinat lokasi yang valid untuk memeriksa jadwal.');
+        return;
+      }
+
       if (!bookingDate) {
         setIsLoadingSlots(false);
         setAvailableSlots([]);
@@ -111,6 +199,23 @@ export default function BookingScreen() {
         return;
       }
 
+      if (isServiceQuantityInvalid) {
+        setIsLoadingSlots(false);
+        setAvailableSlots([]);
+        setEstimatedServicePrice(null);
+        setEstimatedDurationMinutes(null);
+        setEstimatedHouseSize(null);
+        setEstimatedTravelDistanceKm(null);
+        setEstimatedTravelFee(null);
+        setRequiresStaffConfirmation(null);
+        setBookingTime('');
+        setAvailabilityMessage(
+          serviceQuantityValidationMessage ||
+          'Jumlah unit layanan tidak valid.',
+        );
+        return;
+      }
+
       if (missingQuantity) {
         setIsLoadingSlots(false);
         setAvailableSlots([]);
@@ -122,6 +227,22 @@ export default function BookingScreen() {
         setRequiresStaffConfirmation(null);
         setBookingTime('');
         setAvailabilityMessage(missingQuantity.message);
+        return;
+      }
+
+      if (genericUnitConfigError || genericUnitValidationError) {
+        setIsLoadingSlots(false);
+        setAvailableSlots([]);
+        setEstimatedServicePrice(null);
+        setEstimatedDurationMinutes(null);
+        setEstimatedHouseSize(null);
+        setEstimatedTravelDistanceKm(null);
+        setEstimatedTravelFee(null);
+        setRequiresStaffConfirmation(null);
+        setBookingTime('');
+        setAvailabilityMessage(
+          genericUnitCountValidationMessage || '',
+        );
         return;
       }
 
@@ -161,6 +282,10 @@ export default function BookingScreen() {
 
         if (isHouseCleaning) {
           query.push(`bedroom_count=${encodeURIComponent(bedroomCount)}`);
+        }
+
+        if (usesGenericUnitCount) {
+          query.push(`unit_count=${encodeURIComponent(String(Number(genericUnitCount)))}`);
         }
 
         if (latitude !== null && longitude !== null) {
@@ -270,7 +395,7 @@ export default function BookingScreen() {
     return () => {
       isActive = false;
     };
-  }, [bookingDate, serviceId, bedroomCount, roomCount, bathroomCount, kitchenCount, latitude, longitude, isHouseCleaning, isRoomCleaning, isBathroomCleaning, isKitchenCleaning]);
+  }, [bookingDate, serviceId, bedroomCount, roomCount, bathroomCount, kitchenCount, genericUnitCount, latitude, longitude, isHouseCleaning, isRoomCleaning, isBathroomCleaning, isKitchenCleaning, usesGenericUnitCount, genericUnitConfigError, genericUnitValidationError, genericUnitCountValidationMessage, isServiceDistanceRejected, selectedServiceDistanceKm]);
 
   const formatRupiah = (price: string) => {
     return `Rp${Number(price).toLocaleString('id-ID')}`;
@@ -298,16 +423,16 @@ export default function BookingScreen() {
       nextErrors.address = 'Alamat maksimal 300 karakter.';
     }
 
-    if (isRoomCleaning && (!Number.isInteger(Number(roomCount)) || Number(roomCount) < 1)) {
-      nextErrors.roomCount = 'Jumlah kamar minimal 1.';
+    if (isRoomCleaning && getServiceUnitValidationError(serviceId, roomCount)) {
+      nextErrors.roomCount = getServiceUnitValidationError(serviceId, roomCount) ?? '';
     }
 
-    if (isBathroomCleaning && (!Number.isInteger(Number(bathroomCount)) || Number(bathroomCount) < 1)) {
-      nextErrors.bathroomCount = 'Jumlah kamar mandi minimal 1.';
+    if (isBathroomCleaning && getServiceUnitValidationError(serviceId, bathroomCount)) {
+      nextErrors.bathroomCount = getServiceUnitValidationError(serviceId, bathroomCount) ?? '';
     }
 
-    if (isKitchenCleaning && (!Number.isInteger(Number(kitchenCount)) || Number(kitchenCount) < 1)) {
-      nextErrors.kitchenCount = 'Jumlah dapur minimal 1.';
+    if (isKitchenCleaning && getServiceUnitValidationError(serviceId, kitchenCount)) {
+      nextErrors.kitchenCount = getServiceUnitValidationError(serviceId, kitchenCount) ?? '';
     }
 
     if (isHouseCleaning &&
@@ -320,6 +445,14 @@ export default function BookingScreen() {
           : 'Jumlah kamar tidur harus bilangan bulat antara 1 sampai 10.';
     }
 
+    if (usesGenericUnitCount) {
+      if (genericUnitConfigError) {
+        nextErrors.genericUnitCount = genericUnitConfigError;
+      } else if (genericUnitValidationError) {
+        nextErrors.genericUnitCount = genericUnitValidationError;
+      }
+    }
+
     if (!bookingDate) {
       nextErrors.bookingDate = 'Tanggal pemesanan wajib dipilih.';
     }
@@ -330,6 +463,12 @@ export default function BookingScreen() {
 
     if (latitude === null || longitude === null) {
       nextErrors.location = 'Silakan pilih lokasi di peta atau ambil lokasi GPS.';
+    } else {
+      if (selectedServiceDistanceKm === null) {
+        nextErrors.location = 'Koordinat lokasi tidak valid dan jarak tidak dapat diverifikasi.';
+      } else if (isServiceDistanceRejected) {
+        nextErrors.location = SERVICE_DISTANCE_LIMIT_MESSAGE;
+      }
     }
 
     setErrors(nextErrors);
@@ -345,6 +484,8 @@ export default function BookingScreen() {
         kitchenInputRef.current?.focus();
       } else if (nextErrors.bedroomCount) {
         bedroomInputRef.current?.focus();
+      } else if (nextErrors.genericUnitCount) {
+        genericUnitInputRef.current?.focus();
       }
       return;
     }
@@ -379,6 +520,9 @@ export default function BookingScreen() {
           : {}),
         ...(isHouseCleaning
           ? { bedroom_count: Number(bedroomCount) }
+          : {}),
+        ...(usesGenericUnitCount
+          ? { unit_count: Number(genericUnitCount) }
           : {}),
       };
 
@@ -500,7 +644,13 @@ return (
             Estimasi Pembersihan
           </Text>
 
-          {estimatedServicePrice !== null &&
+          {isServiceDistanceRejected ? (
+            <Text style={styles.errorText}>{SERVICE_DISTANCE_LIMIT_MESSAGE}</Text>
+          ) : isServiceQuantityInvalid || genericUnitConfigError || genericUnitValidationError ? (
+            <Text style={serviceQuantityInputError || genericUnitCountValidationMessage ? styles.errorText : styles.helperText}>
+              {serviceQuantityInputError || genericUnitCountValidationMessage || availabilityMessage || 'Masukkan jumlah unit yang valid untuk melihat estimasi.'}
+            </Text>
+          ) : estimatedServicePrice !== null &&
             estimatedDurationMinutes !== null ? (
             <>
               {isHouseCleaning && !isHouseBedroomCountOverLimit ? (
@@ -616,6 +766,10 @@ return (
               <Text style={styles.errorText}>
                 Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.
               </Text>
+            ) : isHouseCleaning && bedroomCount.trim() !== '' && isHouseBedroomCountInvalid ? (
+              <Text style={styles.errorText}>
+                Jumlah kamar tidur harus bilangan bulat antara 1 sampai 10.
+              </Text>
             ) : null}
             <Text style={styles.helperText}>
               Jumlah kamar tidur digunakan untuk menentukan harga dan durasi layanan rumah.
@@ -635,11 +789,12 @@ return (
               placeholderTextColor="#999999"
               value={roomCount}
               onChangeText={(value) => {
-                setRoomCount(value.replace(/[^0-9]/g, ''));
+                setRoomCount(value);
                 setBookingTime('');
-                if (errors.roomCount) {
-                  setErrors((current) => ({ ...current, roomCount: '' }));
-                }
+                setErrors((current) => ({
+                  ...current,
+                  roomCount: getServiceUnitValidationError(serviceId, value) ?? '',
+                }));
               }}
               keyboardType="number-pad"
             />
@@ -657,11 +812,12 @@ return (
               placeholderTextColor="#999999"
               value={bathroomCount}
               onChangeText={(value) => {
-                setBathroomCount(value.replace(/[^0-9]/g, ''));
+                setBathroomCount(value);
                 setBookingTime('');
-                if (errors.bathroomCount) {
-                  setErrors((current) => ({ ...current, bathroomCount: '' }));
-                }
+                setErrors((current) => ({
+                  ...current,
+                  bathroomCount: getServiceUnitValidationError(serviceId, value) ?? '',
+                }));
               }}
               keyboardType="number-pad"
             />
@@ -679,17 +835,56 @@ return (
               placeholderTextColor="#999999"
               value={kitchenCount}
               onChangeText={(value) => {
-                setKitchenCount(value.replace(/[^0-9]/g, ''));
+                setKitchenCount(value);
                 setBookingTime('');
-                if (errors.kitchenCount) {
-                  setErrors((current) => ({ ...current, kitchenCount: '' }));
-                }
+                setErrors((current) => ({
+                  ...current,
+                  kitchenCount: getServiceUnitValidationError(serviceId, value) ?? '',
+                }));
               }}
               keyboardType="number-pad"
             />
             {errors.kitchenCount ? <Text style={styles.errorText}>{errors.kitchenCount}</Text> : null}
           </>
         )}
+
+        {usesGenericUnitCount ? (
+          <>
+            <Text style={styles.inputLabel}>
+              {genericUnitLabel.trim()
+                ? `Jumlah ${genericUnitLabel.trim()}`
+                : 'Jumlah unit'} *
+            </Text>
+            <TextInput
+              ref={genericUnitInputRef}
+              style={[
+                styles.input,
+                genericUnitCountValidationMessage && styles.inputError,
+              ]}
+              placeholder={genericUnitLabel.trim()
+                ? `Masukkan jumlah ${genericUnitLabel.trim()}`
+                : 'Masukkan jumlah unit'}
+              placeholderTextColor="#999999"
+              value={genericUnitCount}
+              onChangeText={(value) => {
+                setHasTouchedGenericUnitCount(true);
+                setGenericUnitCount(value);
+                setBookingTime('');
+                setErrors((current) => ({
+                  ...current,
+                  genericUnitCount: getGenericUnitValidationError(value) ?? '',
+                }));
+              }}
+              maxLength={20}
+              keyboardType="number-pad"
+            />
+            {genericUnitCountValidationMessage ? (
+              <Text style={styles.errorText}>
+                {genericUnitCountValidationMessage}
+              </Text>
+            ) : null}
+          </>
+        ) : null}
 
         <Text style={styles.inputLabel}>Tanggal Pemesanan *</Text>
         <TouchableOpacity
@@ -740,7 +935,7 @@ return (
 
         <Text style={styles.inputLabel}>Jam Pemesanan *</Text>
 
-        {isLoadingSlots ? (
+        {isLoadingSlots && areBookingSlotsAllowed ? (
           <View style={styles.slotLoading}>
             <ActivityIndicator color="#16865C" />
             <Text style={styles.helperText}>Memeriksa jadwal tersedia...</Text>
@@ -748,7 +943,7 @@ return (
         ) : (
           <>
             <View style={styles.timeSlots}>
-              {availableSlots.map((slot) => (
+              {(areBookingSlotsAllowed ? availableSlots : []).map((slot) => (
                 <TouchableOpacity
                   key={slot}
                   style={[
@@ -773,7 +968,9 @@ return (
             </View>
             {errors.bookingTime ? <Text style={styles.errorText}>{errors.bookingTime}</Text> : null}
 
-            {availabilityMessage ? (
+            {isServiceDistanceRejected ? (
+              <Text style={styles.errorText}>{SERVICE_DISTANCE_LIMIT_MESSAGE}</Text>
+            ) : availabilityMessage ? (
               <Text style={styles.helperText}>{availabilityMessage}</Text>
             ) : null}
           </>
@@ -800,10 +997,10 @@ return (
       <TouchableOpacity
         style={[
           styles.submitButton,
-          (isSubmitting || isLoadingSlots || !bookingTime) && styles.submitButtonDisabled,
+          (isSubmitting || isLoadingSlots || !bookingTime || isBookingLocationInvalid || isHouseBedroomCountInvalid || isServiceQuantityInvalid || Boolean(genericUnitConfigError) || Boolean(genericUnitValidationError)) && styles.submitButtonDisabled,
         ]}
         onPress={handleSubmitBooking}
-        disabled={isSubmitting || isLoadingSlots || !bookingTime}
+        disabled={isSubmitting || isLoadingSlots || !bookingTime || isBookingLocationInvalid || isHouseBedroomCountInvalid || isServiceQuantityInvalid || Boolean(genericUnitConfigError) || Boolean(genericUnitValidationError)}
       >
         {isSubmitting ? (
           <ActivityIndicator color="#FFFFFF" />

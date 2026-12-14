@@ -10,6 +10,7 @@ const BOOKING_CONFIG = require('../config/bookingConfig');
 const {
   calculateServicePricing,
   calculateEditedServicePricing,
+  getServiceUnitValidationError,
 } = require('../config/servicePricing');
 const { calculateTravelCost } = require('../config/calculateTravelCost');
 const { createNotification, notifyAllStaff } = require('../utils/notificationHelper');
@@ -23,16 +24,28 @@ const {
 const BEDROOM_LIMIT_MESSAGE = 'Booking ditolak. Jumlah kamar tidur maksimal 10 kamar.';
 const DISTANCE_LIMIT_MESSAGE = 'Booking ditolak. Jarak lokasi layanan maksimal 15 km dari pusat layanan.';
 
-function getHouseBookingLimitError(booking) {
-  if (Number(booking.service_id) !== BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID) {
-    return null;
+function parseAvailabilityUnitCount(value) {
+  if (value === undefined) return undefined;
+  if (typeof value === 'string' && /^(?:[1-9]|10)$/.test(value)) {
+    return Number(value);
+  }
+  return value;
+}
+
+function getBookingTravelLimitError(booking) {
+  const isHouseService =
+    Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID;
+
+  if (isHouseService) {
+    const bedroomCount = Number(booking.bedroom_count);
+    if (bedroomCount > 10) return BEDROOM_LIMIT_MESSAGE;
+    if (!Number.isInteger(bedroomCount) || bedroomCount < 1) {
+      return 'Jumlah kamar tidur pada pesanan tidak valid.';
+    }
   }
 
-  const bedroomCount = Number(booking.bedroom_count);
-  if (bedroomCount > 10) return BEDROOM_LIMIT_MESSAGE;
-  if (!Number.isInteger(bedroomCount) || bedroomCount < 1) {
-    return 'Jumlah kamar tidur pada pesanan tidak valid.';
-  }
+  const unitError = getServiceUnitValidationError(booking.service_id, booking);
+  if (unitError) return unitError;
 
   if (
     booking.latitude === null || booking.latitude === undefined || booking.latitude === '' ||
@@ -44,7 +57,9 @@ function getHouseBookingLimitError(booking) {
   }
 
   try {
-    const travel = calculateTravelCost(Number(booking.latitude), Number(booking.longitude));
+    const latitude = Number(booking.latitude);
+    const longitude = Number(booking.longitude);
+    const travel = calculateTravelCost(latitude, longitude);
     return travel.distanceKm > 15 ? DISTANCE_LIMIT_MESSAGE : null;
   } catch (error) {
     return error.code === 'OUT_OF_SERVICE_RANGE'
@@ -68,12 +83,14 @@ router.get(
         room_count,
         bathroom_count,
         kitchen_count,
+        unit_count,
         latitude,
         longitude,
         exclude_booking_id,
       } = req.query;
 
       let excludeBookingId = null;
+      let excludedBooking = null;
 
       if (exclude_booking_id !== undefined) {
         if (
@@ -89,6 +106,13 @@ router.get(
         const excludedBookingResult = await pool.query(
           `SELECT
              b.id,
+             b.service_id,
+             b.service_price,
+             b.duration_minutes,
+             b.unit_count,
+             b.unit_price_snapshot,
+             b.unit_duration_snapshot,
+             b.unit_label_snapshot,
              b.status,
              p.payment_status
            FROM bookings b
@@ -104,7 +128,7 @@ router.get(
           });
         }
 
-        const excludedBooking = excludedBookingResult.rows[0];
+        excludedBooking = excludedBookingResult.rows[0];
 
         if (
           excludedBooking.status !== 'pending' ||
@@ -177,7 +201,8 @@ router.get(
       }
 
       const serviceResult = await pool.query(
-        `SELECT id, name, price, duration_minutes
+        `SELECT id, name, price, duration_minutes,
+                uses_unit_count, unit_label
          FROM services
          WHERE id = $1 AND is_active = TRUE`,
         [serviceId]
@@ -193,6 +218,16 @@ router.get(
       const service = serviceResult.rows[0];
 
       if (
+        excludedBooking &&
+        Number(excludedBooking.service_id) !== serviceId
+      ) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Layanan tidak sesuai dengan pesanan yang sedang diedit.',
+        });
+      }
+
+      if (
         Number(service.id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID &&
         Number(bedroom_count) > 10
       ) {
@@ -203,12 +238,16 @@ router.get(
       }
 
       try {
-        var pricing = calculateServicePricing(service, {
+        const quantities = {
           bedroom_count,
           room_count,
           bathroom_count,
           kitchen_count,
-        });
+          unit_count: parseAvailabilityUnitCount(unit_count),
+        };
+        var pricing = excludedBooking && serviceId >= 5
+          ? calculateEditedServicePricing(serviceId, excludedBooking, quantities)
+          : calculateServicePricing(service, quantities);
       } catch (error) {
         return res.status(400).json({
           status: 'error',
@@ -224,6 +263,10 @@ router.get(
         roomCount,
         bathroomCount,
         kitchenCount,
+        unitCount,
+        unitPriceSnapshot,
+        unitDurationSnapshot,
+        unitLabelSnapshot,
       } = pricing;
 
       // Hitung estimasi perjalanan jika koordinat tersedia.
@@ -321,6 +364,10 @@ router.get(
           room_count: roomCount,
           bathroom_count: bathroomCount,
           kitchen_count: kitchenCount,
+          unit_count: unitCount,
+          unit_price_snapshot: unitPriceSnapshot,
+          unit_duration_snapshot: unitDurationSnapshot,
+          unit_label_snapshot: unitLabelSnapshot,
           house_size: houseSize,
           service_price: servicePrice,
           duration_minutes: durationMinutes,
@@ -360,6 +407,7 @@ router.post(
       room_count,
       bathroom_count,
       kitchen_count,
+      unit_count,
       latitude,
       longitude,
     } = req.body;
@@ -528,7 +576,8 @@ router.post(
       );
 
       const serviceResult = await client.query(
-        `SELECT id, name, price, duration_minutes
+        `SELECT id, name, price, duration_minutes,
+                uses_unit_count, unit_label
          FROM services
          WHERE id = $1 AND is_active = TRUE`,
         [serviceId]
@@ -551,6 +600,7 @@ router.post(
           room_count,
           bathroom_count,
           kitchen_count,
+          unit_count,
         });
       } catch (error) {
         await client.query('ROLLBACK');
@@ -569,6 +619,10 @@ router.post(
         roomCount,
         bathroomCount,
         kitchenCount,
+        unitCount,
+        unitPriceSnapshot,
+        unitDurationSnapshot,
+        unitLabelSnapshot,
       } = pricing;
 
       if (selectedMinutes + durationMinutes > operatingEnd) {
@@ -653,12 +707,17 @@ router.post(
           staff_confirmation_status,
           manual_quote_status,
           quoted_service_price,
-          quoted_duration_minutes
+          quoted_duration_minutes,
+          unit_count,
+          unit_price_snapshot,
+          unit_duration_snapshot,
+          unit_label_snapshot
         )
         VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8,
           $9, $10, $11, $12, $13, $14,
-          $15, $16, $17, $18, $19, $20, $21, $22, $23
+          $15, $16, $17, $18, $19, $20, $21, $22, $23,
+          $24, $25, $26, $27
         )
         RETURNING
         id,
@@ -689,7 +748,11 @@ router.post(
         staff_confirmation_status,
         manual_quote_status,
         quoted_service_price,
-        quoted_duration_minutes`,
+        quoted_duration_minutes,
+        unit_count,
+        unit_price_snapshot,
+        unit_duration_snapshot,
+        unit_label_snapshot`,
         [
           req.user.id,
           service.id,
@@ -716,6 +779,10 @@ router.post(
           'not_required',
           null,
           null,
+          unitCount,
+          unitPriceSnapshot,
+          unitDurationSnapshot,
+          unitLabelSnapshot,
         ]
       );
 
@@ -792,6 +859,10 @@ router.get(
           b.room_count,
           b.bathroom_count,
           b.kitchen_count,
+          b.unit_count,
+          b.unit_price_snapshot,
+          b.unit_duration_snapshot,
+          b.unit_label_snapshot,
           b.duration_minutes,
           b.latitude,
           b.longitude,
@@ -872,6 +943,10 @@ router.get(
           b.room_count,
           b.bathroom_count,
           b.kitchen_count,
+          b.unit_count,
+          b.unit_price_snapshot,
+          b.unit_duration_snapshot,
+          b.unit_label_snapshot,
           b.duration_minutes,
           b.latitude,
           b.longitude,
@@ -1076,6 +1151,7 @@ router.patch(
       room_count,
       bathroom_count,
       kitchen_count,
+      unit_count,
     } = req.body;
 
     if (!/^[1-9]\d*$/.test(bookingId)) {
@@ -1242,6 +1318,10 @@ router.patch(
            b.room_count,
            b.bathroom_count,
            b.kitchen_count,
+           b.unit_count,
+           b.unit_price_snapshot,
+           b.unit_duration_snapshot,
+           b.unit_label_snapshot,
            b.house_size,
            b.duration_minutes,
            b.service_price,
@@ -1307,18 +1387,20 @@ router.patch(
           ? current.bedroom_count
           : bedroom_count;
 
-      if (Number(current.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID) {
-        const limitError = getHouseBookingLimitError({
-          service_id: current.service_id,
-          bedroom_count: requestedBedroomCount,
-          latitude,
-          longitude,
-        });
-        if (limitError) {
-          await client.query('ROLLBACK');
-          transactionStarted = false;
-          return res.status(400).json({ status: 'error', message: limitError });
-        }
+      const limitError = getBookingTravelLimitError({
+        service_id: current.service_id,
+        bedroom_count: requestedBedroomCount,
+        room_count: room_count === undefined ? current.room_count : room_count,
+        bathroom_count: bathroom_count === undefined ? current.bathroom_count : bathroom_count,
+        kitchen_count: kitchen_count === undefined ? current.kitchen_count : kitchen_count,
+        unit_count: unit_count === undefined ? current.unit_count : unit_count,
+        latitude,
+        longitude,
+      });
+      if (limitError) {
+        await client.query('ROLLBACK');
+        transactionStarted = false;
+        return res.status(400).json({ status: 'error', message: limitError });
       }
 
       if (
@@ -1347,6 +1429,7 @@ router.patch(
             room_count,
             bathroom_count,
             kitchen_count,
+            unit_count,
           }
         );
       } catch (error) {
@@ -1366,6 +1449,10 @@ router.patch(
       const roomCount = pricing.roomCount;
       const bathroomCount = pricing.bathroomCount;
       const kitchenCount = pricing.kitchenCount;
+      const unitCount = pricing.unitCount;
+      const unitPriceSnapshot = pricing.unitPriceSnapshot;
+      const unitDurationSnapshot = pricing.unitDurationSnapshot;
+      const unitLabelSnapshot = pricing.unitLabelSnapshot;
       const servicePrice = pricing.servicePrice;
       const durationMinutes = pricing.durationMinutes;
 
@@ -1480,8 +1567,12 @@ router.patch(
            room_count = $15,
            bathroom_count = $16,
            kitchen_count = $17,
+            unit_count = $18,
+            unit_price_snapshot = $19,
+            unit_duration_snapshot = $20,
+            unit_label_snapshot = $21,
            updated_at = CURRENT_TIMESTAMP
-          WHERE id = $18 AND customer_id = $19
+           WHERE id = $22 AND customer_id = $23
           RETURNING
             id,
             address,
@@ -1493,6 +1584,10 @@ router.patch(
             room_count,
             bathroom_count,
             kitchen_count,
+            unit_count,
+            unit_price_snapshot,
+            unit_duration_snapshot,
+            unit_label_snapshot,
             duration_minutes,
             service_price,
             travel_distance_km,
@@ -1517,6 +1612,10 @@ router.patch(
           roomCount,
           bathroomCount,
           kitchenCount,
+          unitCount,
+          unitPriceSnapshot,
+          unitDurationSnapshot,
+          unitLabelSnapshot,
           bookingId,
           req.user.id,
         ]
@@ -1622,6 +1721,10 @@ router.get(
           b.room_count,
           b.bathroom_count,
           b.kitchen_count,
+          b.unit_count,
+          b.unit_price_snapshot,
+          b.unit_duration_snapshot,
+          b.unit_label_snapshot,
           b.duration_minutes,
           b.latitude,
           b.longitude,
@@ -1677,6 +1780,7 @@ router.patch(
     try {
       const currentResult = await pool.query(
         `SELECT id, customer_id, service_id, bedroom_count,
+                room_count, bathroom_count, kitchen_count,
                 latitude, longitude
          FROM bookings
          WHERE id = $1`,
@@ -1691,7 +1795,7 @@ router.patch(
       }
 
       const currentBooking = currentResult.rows[0];
-      const limitError = getHouseBookingLimitError(currentBooking);
+      const limitError = getBookingTravelLimitError(currentBooking);
       if (limitError) {
         return res.status(400).json({ status: 'error', message: limitError });
       }
@@ -1710,16 +1814,22 @@ router.patch(
              OR staff_confirmation_status = 'approved'
            )
            AND COALESCE(manual_quote_status, 'not_required') NOT IN ('pending', 'offered')
+           AND service_id IS NOT DISTINCT FROM $6
+           AND latitude IS NOT DISTINCT FROM $4
+           AND longitude IS NOT DISTINCT FROM $5
+           AND room_count IS NOT DISTINCT FROM $8
+           AND bathroom_count IS NOT DISTINCT FROM $9
+           AND kitchen_count IS NOT DISTINCT FROM $10
+           AND (service_id <> 1 OR room_count BETWEEN 1 AND 10)
+           AND (service_id <> 2 OR bathroom_count BETWEEN 1 AND 10)
+           AND (service_id <> 3 OR kitchen_count BETWEEN 1 AND 10)
            AND (
              service_id <> $3
              OR (
                bedroom_count BETWEEN 1 AND 10
                AND bedroom_count IS NOT DISTINCT FROM $7
-               AND latitude IS NOT DISTINCT FROM $4
-               AND longitude IS NOT DISTINCT FROM $5
              )
            )
-           AND service_id IS NOT DISTINCT FROM $6
           RETURNING
             id,
             customer_id,
@@ -1740,6 +1850,10 @@ router.patch(
             room_count,
             bathroom_count,
             kitchen_count,
+             unit_count,
+             unit_price_snapshot,
+             unit_duration_snapshot,
+             unit_label_snapshot,
             duration_minutes,
             latitude,
             longitude,
@@ -1755,6 +1869,9 @@ router.patch(
           currentBooking.longitude,
           currentBooking.service_id,
           currentBooking.bedroom_count,
+          currentBooking.room_count,
+          currentBooking.bathroom_count,
+          currentBooking.kitchen_count,
         ]
       );
 
@@ -1858,6 +1975,10 @@ router.patch(
             room_count,
             bathroom_count,
             kitchen_count,
+             unit_count,
+             unit_price_snapshot,
+             unit_duration_snapshot,
+             unit_label_snapshot,
             duration_minutes,
            latitude,
            longitude,
@@ -1922,7 +2043,8 @@ router.patch(
 
     try {
       const currentResult = await pool.query(
-        `SELECT service_id, bedroom_count, latitude, longitude
+        `SELECT service_id, bedroom_count, room_count, bathroom_count,
+                kitchen_count, latitude, longitude
          FROM bookings
          WHERE id = $1 AND staff_id = $2 AND status = 'accepted'`,
         [bookingId, req.user.id]
@@ -1936,7 +2058,7 @@ router.patch(
       }
 
       const currentBooking = currentResult.rows[0];
-      const limitError = getHouseBookingLimitError(currentBooking);
+      const limitError = getBookingTravelLimitError(currentBooking);
       if (limitError) {
         return res.status(400).json({ status: 'error', message: limitError });
       }
@@ -1948,16 +2070,22 @@ router.patch(
          WHERE id = $1
            AND staff_id = $2
            AND status = 'accepted'
+           AND service_id IS NOT DISTINCT FROM $6
+           AND latitude IS NOT DISTINCT FROM $4
+           AND longitude IS NOT DISTINCT FROM $5
+           AND room_count IS NOT DISTINCT FROM $8
+           AND bathroom_count IS NOT DISTINCT FROM $9
+           AND kitchen_count IS NOT DISTINCT FROM $10
+           AND (service_id <> 1 OR room_count BETWEEN 1 AND 10)
+           AND (service_id <> 2 OR bathroom_count BETWEEN 1 AND 10)
+           AND (service_id <> 3 OR kitchen_count BETWEEN 1 AND 10)
            AND (
              service_id <> $3
              OR (
                bedroom_count BETWEEN 1 AND 10
                AND bedroom_count IS NOT DISTINCT FROM $7
-               AND latitude IS NOT DISTINCT FROM $4
-               AND longitude IS NOT DISTINCT FROM $5
              )
            )
-           AND service_id IS NOT DISTINCT FROM $6
          RETURNING
            id,
            customer_id,
@@ -1978,6 +2106,10 @@ router.patch(
             room_count,
             bathroom_count,
             kitchen_count,
+             unit_count,
+             unit_price_snapshot,
+             unit_duration_snapshot,
+             unit_label_snapshot,
             duration_minutes,
            latitude,
            longitude,
@@ -1993,6 +2125,9 @@ router.patch(
            currentBooking.longitude,
            currentBooking.service_id,
            currentBooking.bedroom_count,
+           currentBooking.room_count,
+           currentBooking.bathroom_count,
+           currentBooking.kitchen_count,
          ]
       );
 
@@ -2050,7 +2185,8 @@ router.patch(
 
     try {
       const currentResult = await pool.query(
-        `SELECT service_id, bedroom_count, latitude, longitude
+        `SELECT service_id, bedroom_count, room_count, bathroom_count,
+                kitchen_count, latitude, longitude
          FROM bookings
          WHERE id = $1 AND staff_id = $2 AND status = 'in_progress'`,
         [bookingId, req.user.id]
@@ -2064,7 +2200,7 @@ router.patch(
       }
 
       const currentBooking = currentResult.rows[0];
-      const limitError = getHouseBookingLimitError(currentBooking);
+      const limitError = getBookingTravelLimitError(currentBooking);
       if (limitError) {
         return res.status(400).json({ status: 'error', message: limitError });
       }
@@ -2076,16 +2212,22 @@ router.patch(
          WHERE id = $1
            AND staff_id = $2
            AND status = 'in_progress'
+           AND service_id IS NOT DISTINCT FROM $6
+           AND latitude IS NOT DISTINCT FROM $4
+           AND longitude IS NOT DISTINCT FROM $5
+           AND room_count IS NOT DISTINCT FROM $8
+           AND bathroom_count IS NOT DISTINCT FROM $9
+           AND kitchen_count IS NOT DISTINCT FROM $10
+           AND (service_id <> 1 OR room_count BETWEEN 1 AND 10)
+           AND (service_id <> 2 OR bathroom_count BETWEEN 1 AND 10)
+           AND (service_id <> 3 OR kitchen_count BETWEEN 1 AND 10)
            AND (
              service_id <> $3
              OR (
                bedroom_count BETWEEN 1 AND 10
                AND bedroom_count IS NOT DISTINCT FROM $7
-               AND latitude IS NOT DISTINCT FROM $4
-               AND longitude IS NOT DISTINCT FROM $5
              )
            )
-           AND service_id IS NOT DISTINCT FROM $6
          RETURNING
            id,
            customer_id,
@@ -2121,6 +2263,9 @@ router.patch(
            currentBooking.longitude,
            currentBooking.service_id,
            currentBooking.bedroom_count,
+           currentBooking.room_count,
+           currentBooking.bathroom_count,
+           currentBooking.kitchen_count,
          ]
       );
 
@@ -2191,6 +2336,9 @@ router.patch(
            b.status,
            b.service_id,
            b.bedroom_count,
+           b.room_count,
+           b.bathroom_count,
+           b.kitchen_count,
            b.latitude,
            b.longitude,
            p.id AS payment_id,
@@ -2218,7 +2366,7 @@ router.patch(
       }
 
       const booking = currentResult.rows[0];
-      const limitError = getHouseBookingLimitError(booking);
+      const limitError = getBookingTravelLimitError(booking);
       if (limitError) {
         await client.query('ROLLBACK');
         transactionStarted = false;
@@ -2242,6 +2390,12 @@ router.patch(
            AND b.bedroom_count IS NOT DISTINCT FROM $5
            AND b.latitude IS NOT DISTINCT FROM $6
            AND b.longitude IS NOT DISTINCT FROM $7
+           AND b.room_count IS NOT DISTINCT FROM $8
+           AND b.bathroom_count IS NOT DISTINCT FROM $9
+           AND b.kitchen_count IS NOT DISTINCT FROM $10
+           AND (b.service_id <> 1 OR b.room_count BETWEEN 1 AND 10)
+           AND (b.service_id <> 2 OR b.bathroom_count BETWEEN 1 AND 10)
+           AND (b.service_id <> 3 OR b.kitchen_count BETWEEN 1 AND 10)
          RETURNING
            p.id,
            p.booking_id,
@@ -2261,6 +2415,9 @@ router.patch(
           booking.bedroom_count,
           booking.latitude,
           booking.longitude,
+          booking.room_count,
+          booking.bathroom_count,
+          booking.kitchen_count,
         ]
       );
 
@@ -2337,6 +2494,9 @@ router.patch(
            customer_id,
            service_id,
            bedroom_count,
+           room_count,
+           bathroom_count,
+           kitchen_count,
            service_price,
            status,
            manual_quote_status,
@@ -2363,12 +2523,10 @@ router.patch(
       const isHouseService =
         Number(booking.service_id) === BOOKING_CONFIG.HOUSE_CLEANING_SERVICE_ID;
 
-      if (isHouseService) {
-        const limitError = getHouseBookingLimitError(booking);
-        if (limitError) {
-          await client.query('ROLLBACK');
-          return res.status(400).json({ status: 'error', message: limitError });
-        }
+      const limitError = getBookingTravelLimitError(booking);
+      if (limitError) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ status: 'error', message: limitError });
       }
 
       const requestedTravelFee = Number(travel_fee);
@@ -2448,6 +2606,12 @@ router.patch(
            AND bedroom_count IS NOT DISTINCT FROM $4
            AND latitude IS NOT DISTINCT FROM $5
            AND longitude IS NOT DISTINCT FROM $6
+           AND room_count IS NOT DISTINCT FROM $9
+           AND bathroom_count IS NOT DISTINCT FROM $10
+           AND kitchen_count IS NOT DISTINCT FROM $11
+           AND (service_id <> 1 OR room_count BETWEEN 1 AND 10)
+           AND (service_id <> 2 OR bathroom_count BETWEEN 1 AND 10)
+           AND (service_id <> 3 OR kitchen_count BETWEEN 1 AND 10)
            AND status = 'pending'
            AND requires_staff_confirmation IS NOT DISTINCT FROM $7
            AND staff_confirmation_status IS NOT DISTINCT FROM $8
@@ -2461,6 +2625,9 @@ router.patch(
           booking.longitude,
           booking.requires_staff_confirmation,
           booking.staff_confirmation_status,
+          booking.room_count,
+          booking.bathroom_count,
+          booking.kitchen_count,
         ]
       );
 

@@ -19,6 +19,8 @@ type Service = {
   description: string | null;
   price: string | number;
   duration_minutes: number;
+  uses_unit_count?: boolean;
+  unit_label?: string | null;
 };
 
 type ServicesResponse = {
@@ -80,6 +82,8 @@ export default function ServicesScreen() {
         serviceName: service.name,
         servicePrice: String(service.price),
         serviceDuration: String(service.duration_minutes),
+        usesUnitCount: String(service.uses_unit_count === true),
+        unitLabel: service.unit_label ?? '',
       },
     } as any);
   };

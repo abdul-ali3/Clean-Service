@@ -8,6 +8,7 @@ const router = express.Router();
 
 const MAX_SERVICE_NAME_LENGTH = 100;
 const MAX_DESCRIPTION_LENGTH = 2000;
+const MAX_UNIT_LABEL_LENGTH = 50;
 
 function parseServiceId(value) {
   const id = Number(value);
@@ -40,7 +41,10 @@ function parseDuration(value) {
     : null;
 }
 
-function validateServiceInput(body, { partial = false } = {}) {
+function validateServiceInput(
+  body,
+  { partial = false, currentService = null } = {}
+) {
   const input = body && typeof body === 'object' && !Array.isArray(body)
     ? body
     : {};
@@ -92,6 +96,52 @@ function validateServiceInput(body, { partial = false } = {}) {
     }
   }
 
+  const hasUnitCountConfig = Object.hasOwn(input, 'uses_unit_count');
+  if (!partial || hasUnitCountConfig) {
+    const usesUnitCount = hasUnitCountConfig
+      ? input.uses_unit_count
+      : false;
+    if (typeof usesUnitCount !== 'boolean') {
+      return { error: 'uses_unit_count harus berupa boolean true atau false.' };
+    }
+    result.uses_unit_count = usesUnitCount;
+  }
+
+  const hasUnitLabel = Object.hasOwn(input, 'unit_label');
+  if (!partial || hasUnitLabel) {
+    const unitLabel = hasUnitLabel ? input.unit_label : null;
+    if (unitLabel !== null && typeof unitLabel !== 'string') {
+      return { error: 'Label unit harus berupa teks atau null.' };
+    }
+
+    const normalizedUnitLabel =
+      typeof unitLabel === 'string' && unitLabel.trim()
+        ? unitLabel.trim()
+        : null;
+    if (normalizedUnitLabel && normalizedUnitLabel.length > MAX_UNIT_LABEL_LENGTH) {
+      return {
+        error: `Label unit maksimal ${MAX_UNIT_LABEL_LENGTH} karakter.`,
+      };
+    }
+    result.unit_label = normalizedUnitLabel;
+  }
+
+  const effectiveUsesUnitCount = hasUnitCountConfig || !partial
+    ? result.uses_unit_count
+    : currentService?.uses_unit_count ?? false;
+  const effectiveUnitLabel = hasUnitLabel || !partial
+    ? result.unit_label
+    : currentService?.unit_label ?? null;
+
+  if (
+    effectiveUsesUnitCount &&
+    (typeof effectiveUnitLabel !== 'string' || !effectiveUnitLabel.trim())
+  ) {
+    return {
+      error: 'Label unit wajib diisi jika jumlah unit diaktifkan.',
+    };
+  }
+
   return { data: result };
 }
 
@@ -107,7 +157,8 @@ function sendServerError(res, action, error) {
 router.get('/', async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, name, description, price, duration_minutes
+      `SELECT id, name, description, price, duration_minutes,
+              uses_unit_count, unit_label
        FROM services
        WHERE is_active = TRUE
        ORDER BY id ASC`
@@ -139,8 +190,8 @@ router.get(
 
     try {
       const result = await pool.query(
-        `SELECT id, name, description, price, duration_minutes, is_active,
-                updated_at
+        `SELECT id, name, description, price, duration_minutes,
+                uses_unit_count, unit_label, is_active, updated_at
          FROM services
          WHERE $1 = 'all'
             OR is_active = ($1 = 'active')
@@ -171,7 +222,8 @@ router.get('/:id', async (req, res) => {
 
   try {
     const result = await pool.query(
-      `SELECT id, name, description, price, duration_minutes
+      `SELECT id, name, description, price, duration_minutes,
+              uses_unit_count, unit_label
        FROM services
        WHERE id = $1 AND is_active = TRUE`,
       [id]
@@ -204,16 +256,24 @@ router.post(
       return res.status(400).json({ status: 'error', message: validation.error });
     }
 
-    const { name, description, price, duration_minutes } = validation.data;
+    const {
+      name,
+      description,
+      price,
+      duration_minutes,
+      uses_unit_count,
+      unit_label,
+    } = validation.data;
 
     try {
       const result = await pool.query(
         `INSERT INTO services
-           (name, description, price, duration_minutes, is_active)
-         VALUES ($1, $2, $3, $4, TRUE)
+           (name, description, price, duration_minutes, uses_unit_count,
+            unit_label, is_active)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)
          RETURNING id, name, description, price, duration_minutes,
-                   is_active, updated_at`,
-        [name, description, price, duration_minutes]
+                   uses_unit_count, unit_label, is_active, updated_at`,
+        [name, description, price, duration_minutes, uses_unit_count, unit_label]
       );
 
       return res.status(201).json({
@@ -237,43 +297,66 @@ router.put(
       return res.status(400).json({ status: 'error', message: 'ID layanan tidak valid.' });
     }
 
-    const validation = validateServiceInput(req.body, { partial: true });
-    if (validation.error) {
-      return res.status(400).json({ status: 'error', message: validation.error });
-    }
-
-    const data = validation.data;
-    if (Object.keys(data).length === 0) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Minimal satu data layanan harus diubah.',
-      });
-    }
-
+    const client = await pool.connect();
     try {
-      const result = await pool.query(
+      await client.query('BEGIN');
+      const currentResult = await client.query(
+        `SELECT uses_unit_count, unit_label
+         FROM services
+         WHERE id = $1
+         FOR UPDATE`,
+        [id]
+      );
+
+      if (currentResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ status: 'error', message: 'Layanan tidak ditemukan.' });
+      }
+
+      const validation = validateServiceInput(req.body, {
+        partial: true,
+        currentService: currentResult.rows[0],
+      });
+      if (validation.error) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ status: 'error', message: validation.error });
+      }
+
+      const data = validation.data;
+      if (Object.keys(data).length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({
+          status: 'error',
+          message: 'Minimal satu data layanan harus diubah.',
+        });
+      }
+
+      const result = await client.query(
         `UPDATE services
          SET name = COALESCE($1, name),
              description = CASE WHEN $2 THEN $3 ELSE description END,
              price = COALESCE($4, price),
              duration_minutes = COALESCE($5, duration_minutes),
+             uses_unit_count = COALESCE($6, uses_unit_count),
+             unit_label = CASE WHEN $7 THEN $8 ELSE unit_label END,
              updated_at = CURRENT_TIMESTAMP
-         WHERE id = $6
+         WHERE id = $9
          RETURNING id, name, description, price, duration_minutes,
-                   is_active, updated_at`,
+                   uses_unit_count, unit_label, is_active, updated_at`,
         [
           data.name ?? null,
           Object.hasOwn(data, 'description'),
           data.description ?? null,
           data.price ?? null,
           data.duration_minutes ?? null,
+          data.uses_unit_count ?? null,
+          Object.hasOwn(data, 'unit_label'),
+          data.unit_label ?? null,
           id,
         ]
       );
 
-      if (result.rows.length === 0) {
-        return res.status(404).json({ status: 'error', message: 'Layanan tidak ditemukan.' });
-      }
+      await client.query('COMMIT');
 
       return res.status(200).json({
         status: 'success',
@@ -281,7 +364,12 @@ router.put(
         data: result.rows[0],
       });
     } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {}
       return sendServerError(res, 'Update service', error);
+    } finally {
+      client.release();
     }
   }
 );
