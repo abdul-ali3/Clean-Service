@@ -1,4 +1,6 @@
+import { fetch as expoFetch } from 'expo/fetch';
 const API_URL = (process.env.EXPO_PUBLIC_API_URL?.trim() || 'https://clean-service-render-6xmb.vercel.app').replace(/\/+$/, '');
+// const API_URL = (process.env.EXPO_PUBLIC_API_URL?.trim() || 'http://192.168.1.2:3000').replace(/\/+$/, '');
 
 export default API_URL;
 export function getProfileImageUrl(
@@ -40,13 +42,14 @@ export class ApiError extends Error {
 
 type ApiRequestOptions = RequestInit & {
   timeoutMs?: number;
+  useExpoFetch?: boolean;
 };
 
 export async function apiRequest<T = unknown>(
   endpoint: string,
   options: ApiRequestOptions = {}
 ): Promise<T> {
-  const { timeoutMs = 15000, signal, ...fetchOptions } = options;
+  const { timeoutMs = 15000, signal, useExpoFetch = false, ...fetchOptions } = options;
 
   const controller = new AbortController();
   let timedOut = false;
@@ -65,10 +68,15 @@ export async function apiRequest<T = unknown>(
   }
 
   try {
-    const response = await fetch(`${API_URL}${endpoint}`, {
-      ...fetchOptions,
-      signal: controller.signal,
-    });
+    const response = useExpoFetch
+      ? await expoFetch(`${API_URL}${endpoint}`, {
+          ...fetchOptions,
+          signal: controller.signal,
+        })
+      : await fetch(`${API_URL}${endpoint}`, {
+          ...fetchOptions,
+          signal: controller.signal,
+        });
 
     const responseText = await response.text();
 
@@ -107,6 +115,12 @@ export async function apiRequest<T = unknown>(
     if (error instanceof ApiError) {
       throw error;
     }
+
+    console.error('[API NETWORK DIAGNOSTIC]', {
+      endpoint,
+      errorName: error instanceof Error ? error.name : typeof error,
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
 
     if (timedOut) {
       throw new ApiError(

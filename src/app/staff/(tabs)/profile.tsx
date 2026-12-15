@@ -4,6 +4,7 @@ import { useFocusEffect, router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
+import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import {
   ActivityIndicator,
@@ -319,14 +320,11 @@ export default function StaffProfileScreen() {
       }
 
       const formData = new FormData();
-      formData.append('photo', {
-        uri: optimizedImage.uri,
-        name: 'profile.jpg',
-        type: 'image/jpeg',
-      } as unknown as Blob);
+      formData.append('photo', new File(optimizedImage.uri), 'profile.jpg');
 
       const result = await apiRequest<ProfileResponse>('/api/auth/me/photo', {
         method: 'POST',
+        useExpoFetch: true,
         headers: {
           Authorization: `Bearer ${token}`,
         },

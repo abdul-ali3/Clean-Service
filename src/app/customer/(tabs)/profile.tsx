@@ -4,6 +4,7 @@ import { useFocusEffect, router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import * as ImagePicker from 'expo-image-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
+import { File } from 'expo-file-system';
 import { Image } from 'expo-image';
 import API_URL, { apiRequest, getProfileImageUrl } from '../../../services/api';
 import NEO from '../../../components/neo-theme';
@@ -330,20 +331,13 @@ if (!/^08\d{8,11}$/.test(cleanPhone)) {
       }
 
       const formData = new FormData();
-
-      formData.append(
-        'photo',
-        {
-          uri: resizedPhoto.uri,
-          name: 'profile.jpg',
-          type: 'image/jpeg',
-        } as any,
-      );
+      formData.append('photo', new File(resizedPhoto.uri), 'profile.jpg');
 
       const result = await apiRequest<ProfileResponse>(
         '/api/auth/me/photo',
         {
           method: 'POST',
+          useExpoFetch: true,
           headers: {
             Authorization: `Bearer ${token}`,
           },
