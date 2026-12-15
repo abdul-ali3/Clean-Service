@@ -1,56 +1,156 @@
-# Welcome to your Expo app 👋
+# CleanService
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Aplikasi layanan pemesanan jasa kebersihan rumah berbasis Android menggunakan React Native dan Expo. Aplikasi ini memiliki dua jenis pengguna, yaitu Customer dan Staff.
 
-## Get started
+## Fitur Aplikasi
 
-1. Install dependencies
+### Customer
+- Registrasi dan login akun.
+- Melihat daftar layanan kebersihan.
+- Membuat dan melihat pemesanan layanan.
+- Mengelola profil dan foto profil.
+- Melihat notifikasi serta pembaruan status pemesanan.
 
-   ```bash
-   npm install
-   ```
+### Staff
+- Login sebagai Staff.
+- Melihat dan mengelola pemesanan pelanggan.
+- Memperbarui status pemesanan.
+- Mengelola layanan dan penawaran sesuai fitur aplikasi.
+- Mengelola profil dan foto profil.
+- Menerima notifikasi pemesanan.
 
-2. Start the app
+## Teknologi
 
-   ```bash
-   npx expo start
-   ```
+### Frontend
+- React Native
+- Expo SDK 58
+- Expo Router
+- TypeScript
+- Expo Notifications
+- Expo Location
+- React Native WebView
 
-In the output, you'll find options to open the app in a
+### Backend
+- Node.js
+- Express 5
+- PostgreSQL
+- JSON Web Token (JWT)
+- bcrypt
+- Multer
+- Vercel Blob untuk penyimpanan foto profil
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+## Struktur Proyek
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```text
+CleanService/
+├── src/
+│   ├── app/              # Halaman dan navigasi aplikasi
+│   ├── components/       # Komponen antarmuka
+│   └── services/         # Komunikasi API dan layanan aplikasi
+├── assets/               # Gambar, ikon, dan aset aplikasi
+├── backend/
+│   ├── migrations/       # Migrasi database
+│   ├── routes/           # Endpoint API
+│   ├── db.js             # Koneksi database
+│   ├── server.js         # Entry point backend
+│   └── package.json
+├── package.json
+└── README.md
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+## Persyaratan
 
-### Other setup steps
+Sebelum menjalankan proyek, siapkan:
+- Node.js dan npm.
+- PostgreSQL atau database PostgreSQL yang dapat diakses.
+- Android Studio atau perangkat Android untuk menjalankan aplikasi.
+- Expo CLI melalui `npx expo`.
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+## Instalasi dan Menjalankan Backend
 
-## Learn more
+Masuk ke direktori backend:
 
-To learn more about developing your project with Expo, look at the following resources:
+```bash
+cd backend
+npm install
+```
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+Buat file `.env` di dalam folder `backend` dengan konfigurasi berikut:
 
-## Join the community
+```env
+PORT=3000
 
-Join our community of developers creating universal apps.
+DB_HOST=alamat_host_database
+DB_PORT=5432
+DB_NAME=nama_database
+DB_USER=username_database
+DB_PASSWORD=password_database
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+JWT_SECRET=ganti_dengan_secret_yang_kuat
+
+BLOB_STORE_ID=
+BLOB_READ_WRITE_TOKEN=
+```
+
+Isi nilai konfigurasi sesuai database dan layanan penyimpanan yang digunakan. Jangan membagikan atau mengunggah file `.env` yang berisi kredensial.
+
+Jalankan backend:
+
+```bash
+npm start
+```
+
+Backend akan berjalan pada port yang ditentukan melalui `PORT`.
+
+## Instalasi dan Menjalankan Frontend
+
+Buka terminal baru dari direktori utama proyek:
+
+```bash
+npm install
+```
+
+Atur alamat backend melalui file `.env` di direktori utama:
+
+```env
+EXPO_PUBLIC_API_URL=http://ALAMAT_IP_BACKEND:3000
+```
+
+Ganti `ALAMAT_IP_BACKEND` dengan alamat IP komputer yang menjalankan backend jika aplikasi diuji melalui perangkat Android fisik. Pastikan komputer dan perangkat berada pada jaringan yang dapat saling terhubung.
+
+Jika `EXPO_PUBLIC_API_URL` tidak diatur, aplikasi menggunakan alamat API default yang telah dikonfigurasi pada `src/services/api.ts`.
+
+Jalankan aplikasi:
+
+```bash
+npx expo start
+```
+
+Untuk menjalankan melalui Android:
+
+```bash
+npx expo start --android
+```
+
+## Database
+
+Backend menggunakan PostgreSQL. File migrasi database tersedia di:
+
+```text
+backend/migrations/
+```
+
+Jalankan migrasi yang diperlukan pada database sebelum menggunakan aplikasi. Pastikan konfigurasi koneksi database sudah benar.
+
+Pastikan database PostgreSQL sudah dibuat dan seluruh migrasi yang diperlukan sudah diterapkan. Jangan menjalankan ulang migrasi yang sudah diterapkan.
+
+## Catatan Keamanan
+
+- Jangan mengunggah `.env`, token, password, atau kredensial database ke repository.
+- Jangan memasukkan `node_modules` atau file hasil build ke repository.
+- Gunakan `EXPO_PUBLIC_API_URL` untuk mengatur alamat backend sesuai lingkungan pengujian.
+- Pastikan backend dan database dapat diakses sebelum menguji fitur pemesanan.
+
+## Repository
+
+GitHub: https://github.com/abdul-ali3/Clean-Service
