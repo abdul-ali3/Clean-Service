@@ -358,6 +358,68 @@ export default function StaffProfileScreen() {
       setIsUploading(false);
     }
   };
+
+  const handleResetPhoto = () => {
+    Alert.alert(
+      'Reset foto profil?',
+      'Foto profil akan dihapus dan avatar default akan ditampilkan.',
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Reset',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setIsUploading(true);
+              setErrorMessage('');
+              setSuccessMessage('');
+
+              try {
+                const token = await SecureStore.getItemAsync('authToken');
+
+                if (!token) {
+                  router.replace('/');
+                  return;
+                }
+
+                const result = await apiRequest<ProfileResponse>(
+                  '/api/auth/me/photo',
+                  {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bearer ${token}` },
+                  },
+                );
+
+                if (result.status !== 'success') {
+                  throw new Error(result.message || 'Gagal mereset foto profil.');
+                }
+
+                setProfile(result.data);
+                setSuccessMessage('Foto profil berhasil direset.');
+                Alert.alert('Berhasil', 'Foto profil berhasil direset.');
+              } catch (error) {
+                if (error instanceof ApiError && error.status === 401) {
+                  await SecureStore.deleteItemAsync('authToken');
+                  await SecureStore.deleteItemAsync('userData');
+                  router.replace('/');
+                  return;
+                }
+
+                Alert.alert(
+                  'Gagal mereset foto',
+                  error instanceof Error
+                    ? error.message
+                    : 'Tidak dapat terhubung ke server.',
+                );
+              } finally {
+                setIsUploading(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
   const getInitials = (name: string) => {
     return name
       .trim()
@@ -515,6 +577,21 @@ export default function StaffProfileScreen() {
                 {isUploading ? 'Mengunggah foto...' : 'Ubah Foto Profil'}
               </Text>
             </TouchableOpacity>
+            {profile.profile_image ? (
+              <TouchableOpacity
+                style={[styles.changePhotoButton, isUploading && styles.disabledButton]}
+                activeOpacity={0.7}
+                disabled={isUploading}
+                onPress={handleResetPhoto}
+              >
+                {isUploading ? (
+                  <ActivityIndicator size="small" color={NEO.ink} />
+                ) : null}
+                <Text style={styles.changePhotoButtonText}>
+                  {isUploading ? 'Mereset foto...' : 'Reset Foto Profil'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
             <Text style={styles.profileName}>{profile.name}</Text>
             <Text style={styles.profileEmail}>{profile.email}</Text>
 

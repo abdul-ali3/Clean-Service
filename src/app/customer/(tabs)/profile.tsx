@@ -370,6 +370,59 @@ if (!/^08\d{8,11}$/.test(cleanPhone)) {
     }
   };
 
+
+  const handleResetPhoto = () => {
+    Alert.alert(
+      'Reset foto profil?',
+      'Foto profil akan dihapus dan avatar default akan ditampilkan.',
+      [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Reset',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              setIsUploading(true);
+              setErrorMessage('');
+              setSuccessMessage('');
+
+              try {
+                const token = await SecureStore.getItemAsync('authToken');
+
+                if (!token) {
+                  router.replace('/');
+                  return;
+                }
+
+                const result = await apiRequest<ProfileResponse>(
+                  '/api/auth/me/photo',
+                  {
+                    method: 'DELETE',
+                    headers: { Authorization: `Bearer ${token}` },
+                  },
+                );
+
+                if (result?.status !== 'success') {
+                  throw new Error(result?.message || 'Gagal mereset foto profil.');
+                }
+
+                applyProfile(result.data);
+                setSuccessMessage('Foto profil berhasil direset.');
+              } catch (error) {
+                setErrorMessage(
+                  error instanceof Error
+                    ? error.message
+                    : 'Tidak dapat mereset foto profil.',
+                );
+              } finally {
+                setIsUploading(false);
+              }
+            })();
+          },
+        },
+      ],
+    );
+  };
   const photoUrl = getPhotoUrl();
 
   return (
@@ -447,6 +500,22 @@ if (!/^08\d{8,11}$/.test(cleanPhone)) {
                   </Text>
                 )}
               </TouchableOpacity>
+
+              {profile.profile_image ? (
+                <TouchableOpacity
+                  style={[styles.photoButton, isUploading && styles.disabledButton]}
+                  activeOpacity={0.7}
+                  onPress={handleResetPhoto}
+                  disabled={isUploading}
+                >
+                  {isUploading ? (
+                    <ActivityIndicator color={NEO.ink} size="small" />
+                  ) : null}
+                  <Text style={styles.photoButtonText}>
+                    {isUploading ? 'Mereset foto...' : 'Reset Foto Profil'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
 
               <Text style={styles.profileName}>{profile.name}</Text>
               <Text style={styles.profileEmail}>{profile.email}</Text>

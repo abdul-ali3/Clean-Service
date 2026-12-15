@@ -654,4 +654,97 @@ router.post(
     }
   }
 );
+
+// RESET PROFILE PHOTO
+router.delete(
+  '/me/photo',
+  authenticateToken,
+  authorizeRole('customer', 'staff'),
+  async (req, res) => {
+    let client;
+    let oldImage = null;
+    let profile;
+
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+
+      const previousResult = await client.query(
+        'SELECT profile_image FROM users WHERE id = $1 FOR UPDATE',
+        [req.user.id]
+      );
+
+      if (previousResult.rows.length === 0) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({
+          status: 'error',
+          message: 'Pengguna tidak ditemukan.',
+        });
+      }
+
+      oldImage = previousResult.rows[0].profile_image;
+
+      const result = await client.query(
+        `UPDATE users
+         SET profile_image = NULL
+         WHERE id = $1
+         RETURNING id, name, email, phone_number, role, created_at, profile_image`,
+        [req.user.id]
+      );
+
+      await client.query('COMMIT');
+      profile = result.rows[0];
+    } catch (error) {
+      if (client) {
+        await client.query('ROLLBACK').catch(() => {});
+      }
+
+      console.error('Reset profile photo error:', error.message);
+      return res.status(500).json({
+        status: 'error',
+        message: 'Gagal mereset foto profil.',
+      });
+    } finally {
+      if (client) {
+        client.release();
+      }
+    }
+
+    if (typeof oldImage === 'string') {
+      if (oldImage.startsWith('/uploads/profiles/')) {
+        const oldFilename = oldImage.slice('/uploads/profiles/'.length);
+
+        if (/^[0-9a-f-]{36}\.jpg$/i.test(oldFilename)) {
+          const oldPath = path.join(
+            __dirname,
+            '..',
+            'uploads',
+            'profiles',
+            oldFilename
+          );
+
+          await fs.unlink(oldPath).catch((error) => {
+            console.warn('Gagal menghapus foto profil lokal lama:', error.message);
+          });
+        }
+      } else {
+        try {
+          const oldUrl = new URL(oldImage);
+
+          if (oldUrl.hostname.endsWith('.public.blob.vercel-storage.com')) {
+            await del(oldImage);
+          }
+        } catch (error) {
+          console.warn('Gagal menghapus foto Blob lama:', error.message);
+        }
+      }
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      message: 'Foto profil berhasil direset.',
+      data: profile,
+    });
+  }
+);
 module.exports = router;
